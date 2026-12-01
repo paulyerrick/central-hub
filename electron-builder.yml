@@ -1,0 +1,16 @@
+appId: com.paulyerrick.central-hub
+productName: Central Hub
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+mac:
+  category: public.app-category.productivity
+  darkModeSupport: true
+  target:
+    - dmg
+    - dir
+dmg:
+  title: Central Hub
