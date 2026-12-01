@@ -89,6 +89,38 @@ function isGoogleAuthOrChatUrl(url: string): boolean {
   }
 }
 
+function getAppEntry(): { devUrl?: string; indexPath: string } {
+  return {
+    devUrl: process.env.VITE_DEV_SERVER_URL,
+    indexPath: path.join(__dirname, '../dist/index.html'),
+  };
+}
+
+function loadMainApp(win: BrowserWindow): void {
+  const { devUrl, indexPath } = getAppEntry();
+  if (devUrl) {
+    void win.loadURL(devUrl);
+  } else {
+    void win.loadFile(indexPath);
+  }
+}
+
+function isAppOriginUrl(url: string): boolean {
+  const { devUrl, indexPath } = getAppEntry();
+  try {
+    const parsed = new URL(url);
+    if (devUrl) {
+      return parsed.origin === new URL(devUrl).origin;
+    }
+    return (
+      parsed.protocol === 'file:' &&
+      decodeURIComponent(parsed.pathname) === path.resolve(indexPath)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function createWindow(): void {
   const isMac = process.platform === 'darwin';
 
@@ -110,12 +142,18 @@ function createWindow(): void {
     },
   });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    void mainWindow.loadURL(devUrl);
-  } else {
-    void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
-  }
+  loadMainApp(mainWindow);
+
+  // Never let clicked links (e.g. inside HTML emails) hijack the Central Hub window
+  const handleExternalNavigation = (event: Electron.Event, url: string) => {
+    if (isAppOriginUrl(url)) return;
+    event.preventDefault();
+    if (isSafeExternalUrl(url)) {
+      void shell.openExternal(url);
+    }
+  };
+  mainWindow.webContents.on('will-navigate', handleExternalNavigation);
+  mainWindow.webContents.on('will-redirect', handleExternalNavigation);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) {
@@ -165,6 +203,16 @@ function setupAppMenu(): void {
     {
       label: 'View',
       submenu: [
+        {
+          label: 'Return to Central Hub',
+          accelerator: 'CmdOrCtrl+Shift+H',
+          click: () => {
+            if (mainWindow) {
+              loadMainApp(mainWindow);
+            }
+          },
+        },
+        { type: 'separator' },
         { role: 'reload' },
         { role: 'forceReload' },
         { role: 'toggleDevTools' },

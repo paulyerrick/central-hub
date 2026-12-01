@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type UIEvent, useState } from 'react';
+import { type MouseEvent, type UIEvent, useState } from 'react';
 import type {
   DensityMode,
   EmailMessage,
@@ -287,6 +287,7 @@ export function MailPane({
             setReplyBody={setReplyBody}
             sendingReply={sendingReply}
             onSendReply={handleReplySubmit}
+            onOpenExternal={onOpenExternal}
           />
         </div>
       ) : (
@@ -546,6 +547,7 @@ export function MailPane({
                   setReplyBody={setReplyBody}
                   sendingReply={sendingReply}
                   onSendReply={handleReplySubmit}
+                  onOpenExternal={onOpenExternal}
                 />
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-zinc-400">
@@ -570,6 +572,7 @@ function ThreadContent({
   setReplyBody,
   sendingReply,
   onSendReply,
+  onOpenExternal,
 }: {
   thread: EmailThread | null;
   account?: GoogleAccount;
@@ -579,6 +582,7 @@ function ThreadContent({
   setReplyBody: (v: string) => void;
   sendingReply: boolean;
   onSendReply: () => Promise<void>;
+  onOpenExternal: (url: string) => void;
 }) {
   if (loading || !thread) {
     return (
@@ -587,6 +591,22 @@ function ThreadContent({
       </div>
     );
   }
+
+  const handleEmailLinkClick = (e: MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+    if (!anchor) return;
+    const rawHref = anchor.getAttribute('href')?.trim();
+    if (!rawHref) return;
+    e.preventDefault();
+    if (
+      rawHref.startsWith('http://') ||
+      rawHref.startsWith('https://') ||
+      rawHref.startsWith('mailto:')
+    ) {
+      onOpenExternal(rawHref);
+    }
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -632,6 +652,7 @@ function ThreadContent({
 
             {msg.bodyHtml ? (
               <div
+                onClick={handleEmailLinkClick}
                 className="email-prose text-zinc-800 dark:text-zinc-200"
                 dangerouslySetInnerHTML={{
                   __html: DOMPurify.sanitize(msg.bodyHtml, {
