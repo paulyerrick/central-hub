@@ -2,6 +2,7 @@
   "name": "central-hub",
   "productName": "Central Hub",
   "version": "1.0.0",
+  "author": "Paul Yerrick",
   "description": "Custom macOS Command Center for Gmail, Google Calendar, and Google Chat",
   "main": "dist-electron/main.cjs",
   "private": true,
@@ -13,7 +14,8 @@
     "build": "npm run build:renderer && npm run build:electron",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "package:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac"
+    "package:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "install:mac": "npm run package:mac && rm -rf \"/Applications/Central Hub.app\" && (cp -R \"release/mac-arm64/Central Hub.app\" \"/Applications/Central Hub.app\" 2>/dev/null || cp -R \"release/mac/Central Hub.app\" \"/Applications/Central Hub.app\")"
   },
   "dependencies": {
     "dompurify": "^3.2.2",
