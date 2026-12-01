@@ -270,6 +270,7 @@ function registerIpcHandlers(): void {
         query?: string;
         maxResults?: number;
         accountIds?: string[];
+        pageTokens?: Record<string, string>;
       },
     ) => listEmails(params),
   );

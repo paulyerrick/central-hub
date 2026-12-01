@@ -196,6 +196,9 @@ export default function App() {
             void hub.selectThread(id, accountId)
           }
           loading={hub.loadingMail}
+          loadingMore={hub.loadingMoreMail}
+          hasMore={hub.hasMoreMail}
+          onLoadMore={() => void hub.loadMoreMail()}
           loadingThread={hub.loadingThread}
           density={hub.prefs.density}
           isFocused={hub.prefs.focusedPane === 'mail'}

@@ -55,10 +55,14 @@ export function useHubData() {
   // Mail state
   const [mailFilter, setMailFilter] = useState<MailFilter>('inbox');
   const [mailQuery, setMailQuery] = useState('');
+  const [debouncedMailQuery, setDebouncedMailQuery] = useState('');
   const [demoEmails, setDemoEmails] = useState<EmailMessage[]>(DEMO_EMAILS);
   const [demoThreads, setDemoThreads] =
     useState<Record<string, EmailThread>>(DEMO_THREADS);
   const [liveEmails, setLiveEmails] = useState<EmailMessage[]>([]);
+  const [mailPageTokens, setMailPageTokens] = useState<Record<string, string>>(
+    {},
+  );
   const [selectedThreadKey, setSelectedThreadKey] = useState<{
     accountId: string;
     threadId: string;
@@ -67,7 +71,15 @@ export function useHubData() {
     null,
   );
   const [loadingMail, setLoadingMail] = useState(false);
+  const [loadingMoreMail, setLoadingMoreMail] = useState(false);
   const [loadingThread, setLoadingThread] = useState(false);
+  const mailRequestIdRef = useRef(0);
+  const hasPaginatedRef = useRef(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedMailQuery(mailQuery), 250);
+    return () => window.clearTimeout(t);
+  }, [mailQuery]);
 
   // Calendar state
   const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
@@ -238,24 +250,143 @@ export function useHubData() {
   }, [accounts, activeAccountFilter, setActiveAccountFilter, accountMap, showToast]);
 
   // Fetch live Gmail across ALL connected accounts (so unified & filtered switching is instant)
-  const refreshMail = useCallback(async () => {
-    if (!isLiveGoogle || !window.centralHub) return;
-    setLoadingMail(true);
+  const refreshMail = useCallback(
+    async (options?: { preserveLoaded?: boolean }) => {
+      if (!isLiveGoogle || !window.centralHub) return;
+      const requestId = ++mailRequestIdRef.current;
+      const preserveLoaded = Boolean(
+        options?.preserveLoaded && hasPaginatedRef.current,
+      );
+      if (!preserveLoaded) {
+        setLoadingMail(true);
+      }
+      setSyncError(null);
+      try {
+        const res = await window.centralHub.listEmails({
+          filter: mailFilter,
+          query: debouncedMailQuery,
+          maxResults: 50,
+        });
+        if (requestId !== mailRequestIdRef.current) return;
+
+        if (preserveLoaded) {
+          setLiveEmails(prev => {
+            const map = new Map<string, EmailMessage>();
+            for (const item of prev) {
+              map.set(`${item.accountId}::${item.threadId}`, item);
+            }
+            for (const item of res.emails) {
+              map.set(`${item.accountId}::${item.threadId}`, item);
+            }
+            return Array.from(map.values()).sort(
+              (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+            );
+          });
+        } else {
+          hasPaginatedRef.current = false;
+          setLiveEmails(res.emails);
+          setMailPageTokens(res.nextPageTokens);
+        }
+        setLastSyncedAt(new Date());
+      } catch (err) {
+        if (requestId !== mailRequestIdRef.current) return;
+        setSyncError(
+          err instanceof Error ? err.message : 'Failed to load Gmail',
+        );
+      } finally {
+        if (requestId === mailRequestIdRef.current) {
+          setLoadingMail(false);
+        }
+      }
+    },
+    [isLiveGoogle, mailFilter, debouncedMailQuery],
+  );
+
+  const hasMoreMail = useMemo(() => {
+    if (!isLiveGoogle) return false;
+    if (activeAccountFilter === 'all') {
+      return Object.keys(mailPageTokens).length > 0;
+    }
+    return Boolean(mailPageTokens[activeAccountFilter]);
+  }, [isLiveGoogle, activeAccountFilter, mailPageTokens]);
+
+  const loadMoreMail = useCallback(async () => {
+    if (
+      !isLiveGoogle ||
+      !window.centralHub ||
+      loadingMail ||
+      loadingMoreMail ||
+      !hasMoreMail
+    ) {
+      return;
+    }
+
+    const requestId = mailRequestIdRef.current;
+    const tokensToQuery: Record<string, string> =
+      activeAccountFilter === 'all'
+        ? { ...mailPageTokens }
+        : mailPageTokens[activeAccountFilter]
+          ? { [activeAccountFilter]: mailPageTokens[activeAccountFilter] }
+          : {};
+    const queriedAccountIds = Object.keys(tokensToQuery);
+    if (queriedAccountIds.length === 0) return;
+
+    setLoadingMoreMail(true);
     setSyncError(null);
     try {
-      const list = await window.centralHub.listEmails({
+      const res = await window.centralHub.listEmails({
         filter: mailFilter,
-        query: mailQuery,
-        maxResults: 35,
+        query: debouncedMailQuery,
+        maxResults: 50,
+        accountIds: queriedAccountIds,
+        pageTokens: tokensToQuery,
       });
-      setLiveEmails(list);
-      setLastSyncedAt(new Date());
+      if (requestId !== mailRequestIdRef.current) return;
+
+      hasPaginatedRef.current = true;
+      setLiveEmails(prev => {
+        const map = new Map<string, EmailMessage>();
+        for (const item of prev) {
+          map.set(`${item.accountId}::${item.threadId}`, item);
+        }
+        for (const item of res.emails) {
+          map.set(`${item.accountId}::${item.threadId}`, item);
+        }
+        return Array.from(map.values()).sort(
+          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+        );
+      });
+      setMailPageTokens(prev => {
+        const next = { ...prev };
+        for (const accId of queriedAccountIds) {
+          if (res.nextPageTokens[accId]) {
+            next[accId] = res.nextPageTokens[accId];
+          } else {
+            delete next[accId];
+          }
+        }
+        return next;
+      });
     } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'Failed to load Gmail');
+      if (requestId !== mailRequestIdRef.current) return;
+      setSyncError(
+        err instanceof Error ? err.message : 'Failed to load more emails',
+      );
     } finally {
-      setLoadingMail(false);
+      if (requestId === mailRequestIdRef.current) {
+        setLoadingMoreMail(false);
+      }
     }
-  }, [isLiveGoogle, mailFilter, mailQuery]);
+  }, [
+    isLiveGoogle,
+    loadingMail,
+    loadingMoreMail,
+    hasMoreMail,
+    activeAccountFilter,
+    mailPageTokens,
+    mailFilter,
+    debouncedMailQuery,
+  ]);
 
   // Fetch live Calendar across ALL connected accounts
   const refreshCalendar = useCallback(async () => {
@@ -331,7 +462,7 @@ export function useHubData() {
     if (!isLiveGoogle || prefs.refreshIntervalMinutes <= 0) return;
     const ms = prefs.refreshIntervalMinutes * 60_000;
     const id = window.setInterval(() => {
-      void refreshMail();
+      void refreshMail({ preserveLoaded: true });
       void refreshCalendar();
     }, ms);
     return () => window.clearInterval(id);
@@ -839,6 +970,8 @@ export function useHubData() {
           activeChatAccountId: null,
         });
         setLiveEmails([]);
+        setMailPageTokens({});
+        hasPaginatedRef.current = false;
         setLiveEvents([]);
         setSelectedThreadKey(null);
         setSelectedThread(null);
@@ -898,6 +1031,9 @@ export function useHubData() {
     selectedThread,
     selectThread,
     loadingMail,
+    loadingMoreMail,
+    hasMoreMail,
+    loadMoreMail,
     loadingThread,
     modifyEmailAction,
     sendEmailAction,

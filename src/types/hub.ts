@@ -1,6 +1,6 @@
 export type PaneId = 'mail' | 'calendar' | 'chat';
 
-export type MailFilter = 'inbox' | 'unread' | 'starred' | 'sent';
+export type MailFilter = 'inbox' | 'unread' | 'starred' | 'sent' | 'all';
 
 export type CalendarViewMode = 'day' | 'threeDay' | 'agenda';
 
@@ -131,6 +131,12 @@ export interface CreateEventPayload {
   addMeetLink?: boolean;
 }
 
+export interface EmailListResult {
+  emails: EmailMessage[];
+  nextPageTokens: Record<string, string>;
+  hasMore: boolean;
+}
+
 export interface CentralHubAPI {
   getPreferences: () => Promise<LayoutPreferences>;
   savePreferences: (prefs: LayoutPreferences) => Promise<void>;
@@ -161,7 +167,8 @@ export interface CentralHubAPI {
     query?: string;
     maxResults?: number;
     accountIds?: string[];
-  }) => Promise<EmailMessage[]>;
+    pageTokens?: Record<string, string>;
+  }) => Promise<EmailListResult>;
   getThread: (params: {
     accountId: string;
     threadId: string;

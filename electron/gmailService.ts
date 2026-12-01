@@ -1,4 +1,5 @@
 import type {
+  EmailListResult,
   EmailMessage,
   EmailThread,
   MailFilter,
@@ -136,25 +137,70 @@ function mapGmailMessage(
   };
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (true) {
+        const current = nextIndex++;
+        if (current >= items.length) break;
+        results[current] = await fn(items[current]);
+      }
+    },
+  );
+
+  await Promise.all(workers);
+  return results;
+}
+
 async function gmailFetch<T>(
   accountId: string | undefined,
   apiPath: string,
   init?: RequestInit,
 ): Promise<T> {
   const token = await getValidAccessToken(accountId);
-  const res = await fetch(`${GMAIL_API}${apiPath}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
-  if (!res.ok) {
+  const maxAttempts = 3;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(`${GMAIL_API}${apiPath}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (res.ok) {
+      return (await res.json()) as T;
+    }
+
+    const retryable = res.status === 429 || res.status >= 500;
+    if (retryable && attempt < maxAttempts) {
+      const retryAfterSec = Number(res.headers.get('retry-after'));
+      const backoffMs =
+        Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(retryAfterSec * 1000, 3000)
+          : 300 * 2 ** (attempt - 1);
+      await sleep(backoffMs);
+      continue;
+    }
+
     const errText = await res.text();
     throw new Error(`Gmail API error (${res.status}): ${errText}`);
   }
-  return (await res.json()) as T;
+
+  throw new Error('Gmail API request failed after retries');
 }
 
 async function listEmailsForAccount(
@@ -163,30 +209,40 @@ async function listEmailsForAccount(
     filter: MailFilter;
     query?: string;
     maxResults?: number;
+    pageToken?: string;
   },
-): Promise<EmailMessage[]> {
+): Promise<{ items: EmailMessage[]; nextPageToken?: string }> {
   const queryParts: string[] = [];
   if (params.filter === 'inbox') queryParts.push('in:inbox');
   if (params.filter === 'unread') queryParts.push('in:inbox is:unread');
   if (params.filter === 'starred') queryParts.push('is:starred');
   if (params.filter === 'sent') queryParts.push('in:sent');
+  // 'all' intentionally omits label filters (Gmail excludes Spam & Trash by default)
   if (params.query?.trim()) queryParts.push(params.query.trim());
 
-  const max = params.maxResults ?? 25;
+  const max = params.maxResults ?? 50;
   const urlParams = new URLSearchParams({
     maxResults: String(max),
-    q: queryParts.join(' '),
   });
+  const q = queryParts.join(' ');
+  if (q) urlParams.set('q', q);
+  if (params.pageToken) urlParams.set('pageToken', params.pageToken);
 
   const list = await gmailFetch<{
     threads?: { id: string }[];
+    nextPageToken?: string;
   }>(accountId, `/threads?${urlParams.toString()}`);
 
   const threadRefs = list.threads ?? [];
-  if (threadRefs.length === 0) return [];
+  if (threadRefs.length === 0) {
+    return { items: [], nextPageToken: undefined };
+  }
 
-  const threads = await Promise.all(
-    threadRefs.slice(0, max).map(async ref => {
+  // Throttle concurrency to stay safely under Gmail's per-user 250 quota units/sec limit
+  const threads = await mapWithConcurrency(
+    threadRefs.slice(0, max),
+    8,
+    async ref => {
       try {
         return await gmailFetch<{
           id: string;
@@ -198,7 +254,7 @@ async function listEmailsForAccount(
       } catch {
         return null;
       }
-    }),
+    },
   );
 
   const items: EmailMessage[] = [];
@@ -212,7 +268,7 @@ async function listEmailsForAccount(
     items.push(mapped);
   }
 
-  return items;
+  return { items, nextPageToken: list.nextPageToken };
 }
 
 export async function listEmails(params: {
@@ -220,33 +276,47 @@ export async function listEmails(params: {
   query?: string;
   maxResults?: number;
   accountIds?: string[];
-}): Promise<EmailMessage[]> {
-  const accounts = getTargetAccounts(params.accountIds);
-  if (accounts.length === 0) return [];
+  pageTokens?: Record<string, string>;
+}): Promise<EmailListResult> {
+  let accounts = getTargetAccounts(params.accountIds);
+  if (accounts.length === 0) {
+    return { emails: [], nextPageTokens: {}, hasMore: false };
+  }
 
-  const perAccountLimit =
-    accounts.length > 1
-      ? Math.max(15, Math.ceil((params.maxResults ?? 30) / accounts.length) + 5)
-      : (params.maxResults ?? 30);
+  // When loading a subsequent page, only query accounts that still have a nextPageToken
+  if (params.pageTokens) {
+    accounts = accounts.filter(acc => Boolean(params.pageTokens?.[acc.id]));
+    if (accounts.length === 0) {
+      return { emails: [], nextPageTokens: {}, hasMore: false };
+    }
+  }
+
+  const perAccountLimit = params.maxResults ?? 50;
 
   const settled = await Promise.allSettled(
-    accounts.map(acc =>
-      listEmailsForAccount(acc.id, {
+    accounts.map(async acc => {
+      const page = await listEmailsForAccount(acc.id, {
         filter: params.filter,
         query: params.query,
         maxResults: perAccountLimit,
-      }),
-    ),
+        pageToken: params.pageTokens?.[acc.id],
+      });
+      return { accountId: acc.id, ...page };
+    }),
   );
 
   const allEmails: EmailMessage[] = [];
+  const nextPageTokens: Record<string, string> = {};
   let firstError: unknown = null;
   let succeeded = 0;
 
   for (const result of settled) {
     if (result.status === 'fulfilled') {
       succeeded++;
-      allEmails.push(...result.value);
+      allEmails.push(...result.value.items);
+      if (result.value.nextPageToken) {
+        nextPageTokens[result.value.accountId] = result.value.nextPageToken;
+      }
     } else if (!firstError) {
       firstError = result.reason;
     }
@@ -258,9 +328,15 @@ export async function listEmails(params: {
       : new Error(String(firstError));
   }
 
-  return allEmails.sort(
+  allEmails.sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
   );
+
+  return {
+    emails: allEmails,
+    nextPageTokens,
+    hasMore: Object.keys(nextPageTokens).length > 0,
+  };
 }
 
 export async function getThread(params: {

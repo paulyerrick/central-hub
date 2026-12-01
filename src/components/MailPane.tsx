@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowLeft,
   ExternalLink,
+  Loader2,
   Mail,
   MailOpen,
   Maximize2,
@@ -15,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { type UIEvent, useState } from 'react';
 import type {
   DensityMode,
   EmailMessage,
@@ -37,6 +38,9 @@ interface MailPaneProps {
   selectedThread: EmailThread | null;
   onSelectThread: (threadId: string | null, accountId?: string) => void;
   loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  onLoadMore: () => void;
   loadingThread: boolean;
   density: DensityMode;
   isFocused: boolean;
@@ -97,6 +101,9 @@ export function MailPane({
   selectedThread,
   onSelectThread,
   loading,
+  loadingMore,
+  hasMore,
+  onLoadMore,
   loadingThread,
   density,
   isFocused,
@@ -143,11 +150,20 @@ export function MailPane({
     }
   };
 
+  const handleListScroll = (e: UIEvent<HTMLDivElement>) => {
+    if (!hasMore || loadingMore || loading) return;
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+      onLoadMore();
+    }
+  };
+
   const filters: { id: MailFilter; label: string }[] = [
     { id: 'inbox', label: 'Inbox' },
     { id: 'unread', label: 'Unread' },
     { id: 'starred', label: 'Starred' },
     { id: 'sent', label: 'Sent' },
+    { id: 'all', label: 'All Mail' },
   ];
 
   const isCompact = density === 'compact';
@@ -163,6 +179,7 @@ export function MailPane({
           </h2>
           <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
             {emails.length}
+            {hasMore ? '+' : ''}
           </span>
         </div>
 
@@ -304,7 +321,7 @@ export function MailPane({
                 )}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {filters.map(f => (
                   <button
                     key={f.id}
@@ -323,7 +340,10 @@ export function MailPane({
             </div>
 
             {/* Email Rows */}
-            <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-900">
+            <div
+              onScroll={handleListScroll}
+              className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-900"
+            >
               {loading && emails.length === 0 ? (
                 <div className="flex h-40 items-center justify-center text-xs text-zinc-400">
                   Loading messages...
@@ -493,6 +513,22 @@ export function MailPane({
                     </div>
                   );
                 })
+              )}
+
+              {emails.length > 0 && hasMore && (
+                <div className="p-2.5 text-center">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={onLoadMore}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-60 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  >
+                    {loadingMore && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {loadingMore ? 'Loading older emails...' : 'Load more emails'}
+                  </button>
+                </div>
               )}
             </div>
           </div>
