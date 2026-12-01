@@ -4,6 +4,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  type Session,
   session,
   shell,
 } from 'electron';
@@ -31,6 +32,7 @@ import {
   getGoogleAuthStatus,
   signInWithGoogle,
   signOutGoogle,
+  updateAccountMeta,
 } from './googleAuth';
 import {
   loadPreferences,
@@ -42,6 +44,22 @@ const CHROME_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
 let mainWindow: BrowserWindow | null = null;
+const configuredSessions = new WeakSet<Session>();
+
+function configureChatSession(targetSession: Session): void {
+  if (configuredSessions.has(targetSession)) return;
+  configuredSessions.add(targetSession);
+  targetSession.setUserAgent(CHROME_USER_AGENT);
+  targetSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    const allowed = [
+      'notifications',
+      'media',
+      'clipboard-read',
+      'clipboard-sanitized-write',
+    ];
+    callback(allowed.includes(permission));
+  });
+}
 
 function isSafeExternalUrl(url: string): boolean {
   try {
@@ -63,8 +81,8 @@ function isGoogleAuthOrChatUrl(url: string): boolean {
       hostname === 'accounts.google.com' ||
       hostname === 'chat.google.com' ||
       hostname === 'mail.google.com' ||
-      hostname.endsWith('.google.com') &&
-        (hostname.includes('accounts') || hostname.includes('chat'))
+      (hostname.endsWith('.google.com') &&
+        (hostname.includes('accounts') || hostname.includes('chat')))
     );
   } catch {
     return false;
@@ -225,8 +243,8 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('auth:signIn', async () => {
     try {
-      const status = await signInWithGoogle();
-      return { ok: true, status };
+      const { status, addedAccount } = await signInWithGoogle();
+      return { ok: true, status, addedAccount };
     } catch (err) {
       return {
         ok: false,
@@ -234,23 +252,37 @@ function registerIpcHandlers(): void {
       };
     }
   });
-  ipcMain.handle('auth:signOut', () => signOutGoogle());
+  ipcMain.handle('auth:signOut', (_e, accountId?: string) =>
+    signOutGoogle(accountId),
+  );
+  ipcMain.handle(
+    'auth:updateAccountMeta',
+    (_e, params: { accountId: string; label?: string; color?: string }) =>
+      updateAccountMeta(params),
+  );
 
   ipcMain.handle(
     'gmail:list',
     (
       _e,
-      params: { filter: MailFilter; query?: string; maxResults?: number },
+      params: {
+        filter: MailFilter;
+        query?: string;
+        maxResults?: number;
+        accountIds?: string[];
+      },
     ) => listEmails(params),
   );
-  ipcMain.handle('gmail:getThread', (_e, threadId: string) =>
-    getThread(threadId),
+  ipcMain.handle(
+    'gmail:getThread',
+    (_e, params: { accountId: string; threadId: string }) => getThread(params),
   );
   ipcMain.handle(
     'gmail:modify',
     (
       _e,
       params: {
+        accountId: string;
         messageId: string;
         threadId?: string;
         action:
@@ -267,12 +299,19 @@ function registerIpcHandlers(): void {
     sendEmail(payload),
   );
 
-  ipcMain.handle('calendar:listCalendars', () => listCalendars());
+  ipcMain.handle('calendar:listCalendars', (_e, accountIds?: string[]) =>
+    listCalendars(accountIds),
+  );
   ipcMain.handle(
     'calendar:listEvents',
     (
       _e,
-      params: { timeMin: string; timeMax: string; calendarIds?: string[] },
+      params: {
+        timeMin: string;
+        timeMax: string;
+        accountIds?: string[];
+        calendarIds?: string[];
+      },
     ) => listCalendarEvents(params),
   );
   ipcMain.handle('calendar:createEvent', (_e, payload: CreateEventPayload) =>
@@ -283,6 +322,7 @@ function registerIpcHandlers(): void {
     (
       _e,
       params: {
+        accountId: string;
         calendarId: string;
         eventId: string;
         status: 'accepted' | 'declined' | 'tentative';
@@ -301,22 +341,13 @@ function registerIpcHandlers(): void {
 app.setName('Central Hub');
 
 app.whenReady().then(() => {
-  // Configure Google Chat webview partition with a clean Chrome UA so Google login succeeds
-  const chatSession = session.fromPartition('persist:google-chat');
-  chatSession.setUserAgent(CHROME_USER_AGENT);
-  chatSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    const allowed = [
-      'notifications',
-      'media',
-      'clipboard-read',
-      'clipboard-sanitized-write',
-    ];
-    callback(allowed.includes(permission));
-  });
+  // Pre-configure default Google Chat partition
+  configureChatSession(session.fromPartition('persist:google-chat'));
 
-  // Handle popups from the embedded Google Chat webview
+  // Dynamically configure every per-account Google Chat webview partition & keep auth popups isolated per session
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {
+      configureChatSession(contents.session);
       contents.setUserAgent(CHROME_USER_AGENT);
       contents.setWindowOpenHandler(({ url }) => {
         if (isGoogleAuthOrChatUrl(url)) {
@@ -327,7 +358,7 @@ app.whenReady().then(() => {
               height: 680,
               autoHideMenuBar: true,
               webPreferences: {
-                partition: 'persist:google-chat',
+                session: contents.session,
               },
             },
           };

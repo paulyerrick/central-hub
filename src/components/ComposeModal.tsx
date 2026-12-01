@@ -1,19 +1,36 @@
 import { Send, X } from 'lucide-react';
-import { useState } from 'react';
-import type { SendEmailPayload } from '../types/hub';
+import { useEffect, useState } from 'react';
+import type { GoogleAccount, SendEmailPayload } from '../types/hub';
 
 interface ComposeModalProps {
   open: boolean;
+  accounts: GoogleAccount[];
+  defaultAccountId?: string;
   onClose: () => void;
   onSend: (payload: SendEmailPayload) => Promise<void>;
 }
 
-export function ComposeModal({ open, onClose, onSend }: ComposeModalProps) {
+export function ComposeModal({
+  open,
+  accounts,
+  defaultAccountId,
+  onClose,
+  onSend,
+}: ComposeModalProps) {
+  const [fromAccountId, setFromAccountId] = useState(
+    defaultAccountId || accounts[0]?.id || '',
+  );
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setFromAccountId(defaultAccountId || accounts[0]?.id || '');
+    }
+  }, [open, defaultAccountId, accounts]);
 
   if (!open) return null;
 
@@ -26,6 +43,7 @@ export function ComposeModal({ open, onClose, onSend }: ComposeModalProps) {
     setError(null);
     try {
       await onSend({
+        accountId: fromAccountId || accounts[0]?.id,
         to: to.trim(),
         subject: subject.trim(),
         body: body.trim(),
@@ -69,6 +87,26 @@ export function ComposeModal({ open, onClose, onSend }: ComposeModalProps) {
               {error}
             </p>
           )}
+
+          {accounts.length > 1 && (
+            <div className="flex items-center gap-2">
+              <label className="w-10 text-xs font-medium text-zinc-500">
+                From
+              </label>
+              <select
+                value={fromAccountId}
+                onChange={e => setFromAccountId(e.target.value)}
+                className="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                {accounts.map(acc => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.label} — {acc.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <input
             type="email"
             value={to}

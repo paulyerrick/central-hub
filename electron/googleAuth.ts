@@ -1,12 +1,19 @@
 import { shell } from 'electron';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import type { GoogleAccountProfile, GoogleAuthStatus } from '../src/types/hub';
+import type {
+  GoogleAccount,
+  GoogleAccountProfile,
+  GoogleAuthStatus,
+} from '../src/types/hub';
 import {
-  clearGoogleTokens,
+  loadGoogleAccounts,
   loadGoogleCredentials,
-  loadGoogleTokens,
-  saveGoogleTokens,
+  removeGoogleAccount,
+  saveGoogleAccounts,
+  type StoredGoogleAccount,
+  updateGoogleAccountMeta,
+  upsertGoogleAccount,
 } from './storage';
 
 const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -30,15 +37,38 @@ function base64UrlEncode(buf: Buffer): string {
     .replace(/=+$/, '');
 }
 
+function toPublicAccount(acc: StoredGoogleAccount): GoogleAccount {
+  return {
+    id: acc.id,
+    email: acc.email,
+    name: acc.name,
+    picture: acc.picture,
+    label: acc.label,
+    color: acc.color,
+  };
+}
+
 export function getGoogleAuthStatus(): GoogleAuthStatus {
   const creds = loadGoogleCredentials();
-  const tokens = loadGoogleTokens();
+  const stored = loadGoogleAccounts();
+  const accounts = stored.map(toPublicAccount);
+  const first = accounts[0];
   return {
-    connected: Boolean(tokens?.accessToken),
+    connected: accounts.length > 0,
     hasCredentials: Boolean(creds?.clientId),
     clientId: creds?.clientId,
-    profile: tokens?.profile,
+    accounts,
+    profile: first
+      ? { email: first.email, name: first.name, picture: first.picture }
+      : undefined,
   };
+}
+
+export function getTargetAccounts(accountIds?: string[]): StoredGoogleAccount[] {
+  const all = loadGoogleAccounts();
+  if (!accountIds || accountIds.length === 0) return all;
+  const set = new Set(accountIds.map(id => id.toLowerCase()));
+  return all.filter(a => set.has(a.id));
 }
 
 async function fetchUserProfile(
@@ -61,19 +91,34 @@ async function fetchUserProfile(
   };
 }
 
-export async function getValidAccessToken(): Promise<string> {
-  const tokens = loadGoogleTokens();
-  if (!tokens?.accessToken) {
+export async function getValidAccessToken(accountId?: string): Promise<string> {
+  const accounts = loadGoogleAccounts();
+  if (accounts.length === 0) {
     throw new Error('Not signed in to Google Workspace');
   }
 
-  // Still valid with 2-minute buffer
-  if (Date.now() < tokens.expiresAt - 120_000) {
-    return tokens.accessToken;
+  const normalizedId = accountId?.toLowerCase();
+  const account = normalizedId
+    ? accounts.find(a => a.id === normalizedId)
+    : accounts[0];
+
+  if (!account?.accessToken) {
+    throw new Error(
+      accountId
+        ? `Account ${accountId} is not connected`
+        : 'Not signed in to Google Workspace',
+    );
   }
 
-  if (!tokens.refreshToken) {
-    throw new Error('Google session expired — please sign in again');
+  // Still valid with 2-minute buffer
+  if (Date.now() < account.expiresAt - 120_000) {
+    return account.accessToken;
+  }
+
+  if (!account.refreshToken) {
+    throw new Error(
+      `Session expired for ${account.email} — please reconnect in Settings`,
+    );
   }
 
   const creds = loadGoogleCredentials();
@@ -84,7 +129,7 @@ export async function getValidAccessToken(): Promise<string> {
   const body = new URLSearchParams({
     client_id: creds.clientId,
     grant_type: 'refresh_token',
-    refresh_token: tokens.refreshToken,
+    refresh_token: account.refreshToken,
   });
   if (creds.clientSecret) {
     body.set('client_secret', creds.clientSecret);
@@ -98,7 +143,9 @@ export async function getValidAccessToken(): Promise<string> {
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Failed to refresh Google token: ${errText}`);
+    throw new Error(
+      `Failed to refresh token for ${account.email}: ${errText}`,
+    );
   }
 
   const refreshed = (await res.json()) as {
@@ -107,17 +154,24 @@ export async function getValidAccessToken(): Promise<string> {
     scope?: string;
   };
 
-  const updated = {
-    ...tokens,
-    accessToken: refreshed.access_token,
-    expiresAt: Date.now() + refreshed.expires_in * 1000,
-    scope: refreshed.scope ?? tokens.scope,
-  };
-  saveGoogleTokens(updated);
-  return updated.accessToken;
+  const updatedAccounts = loadGoogleAccounts().map(a =>
+    a.id === account.id
+      ? {
+          ...a,
+          accessToken: refreshed.access_token,
+          expiresAt: Date.now() + refreshed.expires_in * 1000,
+          scope: refreshed.scope ?? a.scope,
+        }
+      : a,
+  );
+  saveGoogleAccounts(updatedAccounts);
+  return refreshed.access_token;
 }
 
-export async function signInWithGoogle(): Promise<GoogleAuthStatus> {
+export async function signInWithGoogle(): Promise<{
+  status: GoogleAuthStatus;
+  addedAccount: GoogleAccount;
+}> {
   const creds = loadGoogleCredentials();
   if (!creds?.clientId) {
     throw new Error(
@@ -218,16 +272,26 @@ export async function signInWithGoogle(): Promise<GoogleAuthStatus> {
         };
 
         const profile = await fetchUserProfile(tokenData.access_token);
-        saveGoogleTokens({
+        const email = profile?.email || `account-${Date.now()}@google.com`;
+        const stored = upsertGoogleAccount({
+          id: email.toLowerCase(),
+          email,
+          name: profile?.name || email,
+          picture: profile?.picture,
           accessToken: tokenData.access_token,
           refreshToken: tokenData.refresh_token,
           expiresAt: Date.now() + tokenData.expires_in * 1000,
           scope: tokenData.scope,
-          profile,
         });
 
-        finish(true, 'You can close this tab and return to Central Hub.');
-        resolve(getGoogleAuthStatus());
+        finish(
+          true,
+          `Connected ${stored.email}. You can close this tab and return to Central Hub.`,
+        );
+        resolve({
+          status: getGoogleAuthStatus(),
+          addedAccount: toPublicAccount(stored),
+        });
       } catch (err) {
         const e = err instanceof Error ? err : new Error(String(err));
         finish(false, e.message, e);
@@ -248,7 +312,8 @@ export async function signInWithGoogle(): Promise<GoogleAuthStatus> {
       authUrl.searchParams.set('response_type', 'code');
       authUrl.searchParams.set('scope', SCOPES);
       authUrl.searchParams.set('access_type', 'offline');
-      authUrl.searchParams.set('prompt', 'consent');
+      // Always show Google account picker so users can add multiple accounts cleanly
+      authUrl.searchParams.set('prompt', 'select_account consent');
       authUrl.searchParams.set('state', state);
       authUrl.searchParams.set('code_challenge', codeChallenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
@@ -256,7 +321,6 @@ export async function signInWithGoogle(): Promise<GoogleAuthStatus> {
       void shell.openExternal(authUrl.toString());
     });
 
-    // Timeout after 3 minutes so stray server doesn't linger
     setTimeout(() => {
       if (!settled) {
         settled = true;
@@ -267,7 +331,16 @@ export async function signInWithGoogle(): Promise<GoogleAuthStatus> {
   });
 }
 
-export function signOutGoogle(): GoogleAuthStatus {
-  clearGoogleTokens();
+export function signOutGoogle(accountId?: string): GoogleAuthStatus {
+  removeGoogleAccount(accountId);
+  return getGoogleAuthStatus();
+}
+
+export function updateAccountMeta(params: {
+  accountId: string;
+  label?: string;
+  color?: string;
+}): GoogleAuthStatus {
+  updateGoogleAccountMeta(params);
   return getGoogleAuthStatus();
 }

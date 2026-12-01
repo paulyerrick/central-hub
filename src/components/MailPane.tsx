@@ -20,19 +20,22 @@ import type {
   DensityMode,
   EmailMessage,
   EmailThread,
+  GoogleAccount,
   MailFilter,
   SendEmailPayload,
 } from '../types/hub';
 
 interface MailPaneProps {
   emails: EmailMessage[];
+  accountMap: Map<string, GoogleAccount>;
+  showAccountBadges: boolean;
   filter: MailFilter;
   onFilterChange: (f: MailFilter) => void;
   query: string;
   onQueryChange: (q: string) => void;
   selectedThreadId: string | null;
   selectedThread: EmailThread | null;
-  onSelectThread: (threadId: string | null) => void;
+  onSelectThread: (threadId: string | null, accountId?: string) => void;
   loading: boolean;
   loadingThread: boolean;
   density: DensityMode;
@@ -84,6 +87,8 @@ function avatarColor(str: string): string {
 
 export function MailPane({
   emails,
+  accountMap,
+  showAccountBadges,
   filter,
   onFilterChange,
   query,
@@ -104,7 +109,16 @@ export function MailPane({
   const [replyBody, setReplyBody] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
 
-  const selectedListEmail = emails.find(e => e.threadId === selectedThreadId);
+  const selectedListEmail = emails.find(
+    e =>
+      e.threadId === selectedThreadId &&
+      (!selectedThread || e.accountId === selectedThread.accountId),
+  );
+  const selectedThreadAccount = selectedThread
+    ? accountMap.get(selectedThread.accountId)
+    : selectedListEmail
+      ? accountMap.get(selectedListEmail.accountId)
+      : undefined;
 
   const handleReplySubmit = async () => {
     if (!replyBody.trim() || !selectedThread) return;
@@ -117,6 +131,7 @@ export function MailPane({
         ? selectedThread.subject
         : `Re: ${selectedThread.subject}`;
       await onSendReply({
+        accountId: selectedThread.accountId,
         to: latest.fromEmail,
         subject,
         body: replyBody.trim(),
@@ -229,11 +244,14 @@ export function MailPane({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    const authParam = selectedThreadAccount?.email
+                      ? `?authuser=${encodeURIComponent(selectedThreadAccount.email)}`
+                      : '';
                     onOpenExternal(
-                      `https://mail.google.com/mail/u/0/#inbox/${selectedThreadId}`,
-                    )
-                  }
+                      `https://mail.google.com/mail/${authParam}#inbox/${selectedThreadId}`,
+                    );
+                  }}
                   className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                   title="Open in Gmail Web"
                 >
@@ -245,6 +263,8 @@ export function MailPane({
 
           <ThreadContent
             thread={selectedThread}
+            account={selectedThreadAccount}
+            showAccountBadge={showAccountBadges}
             loading={loadingThread}
             replyBody={replyBody}
             setReplyBody={setReplyBody}
@@ -320,11 +340,17 @@ export function MailPane({
                 </div>
               ) : (
                 emails.map(email => {
-                  const isSelected = selectedThreadId === email.threadId;
+                  const isSelected =
+                    selectedThreadId === email.threadId &&
+                    (!selectedThread ||
+                      selectedThread.accountId === email.accountId);
+                  const acc = accountMap.get(email.accountId);
                   return (
                     <div
-                      key={email.id}
-                      onClick={() => onSelectThread(email.threadId)}
+                      key={`${email.accountId}:${email.id}`}
+                      onClick={() =>
+                        onSelectThread(email.threadId, email.accountId)
+                      }
                       className={`group relative flex cursor-pointer items-start gap-2.5 px-3 transition-colors ${
                         isCompact ? 'py-2' : 'py-3'
                       } ${
@@ -366,6 +392,15 @@ export function MailPane({
                             >
                               {email.fromName}
                             </span>
+                            {showAccountBadges && acc && (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-1.5 py-0.2 text-[9.5px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: acc.color }}
+                                />
+                                {acc.label}
+                              </span>
+                            )}
                             {email.messageCount && email.messageCount > 1 && (
                               <span className="rounded bg-zinc-200/80 px-1 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                                 {email.messageCount}
@@ -468,6 +503,8 @@ export function MailPane({
               {selectedThreadId ? (
                 <ThreadContent
                   thread={selectedThread}
+                  account={selectedThreadAccount}
+                  showAccountBadge={showAccountBadges}
                   loading={loadingThread}
                   replyBody={replyBody}
                   setReplyBody={setReplyBody}
@@ -490,6 +527,8 @@ export function MailPane({
 
 function ThreadContent({
   thread,
+  account,
+  showAccountBadge,
   loading,
   replyBody,
   setReplyBody,
@@ -497,6 +536,8 @@ function ThreadContent({
   onSendReply,
 }: {
   thread: EmailThread | null;
+  account?: GoogleAccount;
+  showAccountBadge: boolean;
   loading: boolean;
   replyBody: string;
   setReplyBody: (v: string) => void;
@@ -514,9 +555,20 @@ function ThreadContent({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex-1 space-y-4 overflow-y-auto p-4 select-text">
-        <h3 className="text-base font-semibold leading-snug text-zinc-900 dark:text-zinc-50">
-          {thread.subject}
-        </h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-semibold leading-snug text-zinc-900 dark:text-zinc-50">
+            {thread.subject}
+          </h3>
+          {showAccountBadge && account && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: account.color }}
+              />
+              {account.label} · {account.email}
+            </span>
+          )}
+        </div>
 
         {thread.messages.map(msg => (
           <article
@@ -588,7 +640,11 @@ function ThreadContent({
                 void onSendReply();
               }
             }}
-            placeholder="Write a quick reply... (⌘Enter to send)"
+            placeholder={
+              account
+                ? `Reply as ${account.email}... (⌘Enter to send)`
+                : 'Write a quick reply... (⌘Enter to send)'
+            }
             className="w-full resize-none bg-transparent text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100"
           />
           <div className="flex items-center justify-between">

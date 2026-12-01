@@ -8,9 +8,30 @@ export type DensityMode = 'comfortable' | 'compact';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
+export interface GoogleAccountProfile {
+  email: string;
+  name: string;
+  picture?: string;
+}
+
+export interface GoogleAccount extends GoogleAccountProfile {
+  id: string; // normalized lowercase email
+  label: string; // short label e.g. 'Work', 'Personal'
+  color: string; // hex badge color
+}
+
+export interface GoogleAuthStatus {
+  connected: boolean;
+  hasCredentials: boolean;
+  clientId?: string;
+  accounts: GoogleAccount[];
+  profile?: GoogleAccountProfile;
+}
+
 export interface EmailMessage {
   id: string;
   threadId: string;
+  accountId: string;
   from: string;
   fromName: string;
   fromEmail: string;
@@ -30,12 +51,14 @@ export interface EmailMessage {
 
 export interface EmailThread {
   id: string;
+  accountId: string;
   subject: string;
   messages: EmailMessage[];
 }
 
 export interface CalendarInfo {
   id: string;
+  accountId: string;
   summary: string;
   backgroundColor: string;
   primary?: boolean;
@@ -51,6 +74,7 @@ export interface CalendarAttendee {
 
 export interface CalendarEvent {
   id: string;
+  accountId: string;
   calendarId: string;
   calendarName: string;
   color: string;
@@ -64,19 +88,6 @@ export interface CalendarEvent {
   htmlLink?: string;
   attendees?: CalendarAttendee[];
   selfResponseStatus?: 'accepted' | 'declined' | 'tentative' | 'needsAction';
-}
-
-export interface GoogleAccountProfile {
-  email: string;
-  name: string;
-  picture?: string;
-}
-
-export interface GoogleAuthStatus {
-  connected: boolean;
-  hasCredentials: boolean;
-  clientId?: string;
-  profile?: GoogleAccountProfile;
 }
 
 export interface LayoutPreferences {
@@ -95,9 +106,12 @@ export interface LayoutPreferences {
   chatUrl: string;
   dataSource: 'demo' | 'google';
   refreshIntervalMinutes: number;
+  activeAccountFilter: 'all' | string;
+  activeChatAccountId: string | null;
 }
 
 export interface SendEmailPayload {
+  accountId?: string;
   to: string;
   subject: string;
   body: string;
@@ -106,6 +120,7 @@ export interface SendEmailPayload {
 }
 
 export interface CreateEventPayload {
+  accountId?: string;
   calendarId?: string;
   title: string;
   date: string; // YYYY-MM-DD
@@ -132,35 +147,61 @@ export interface CentralHubAPI {
   signInGoogle: () => Promise<{
     ok: boolean;
     status?: GoogleAuthStatus;
+    addedAccount?: GoogleAccount;
     error?: string;
   }>;
-  signOutGoogle: () => Promise<GoogleAuthStatus>;
+  signOutGoogle: (accountId?: string) => Promise<GoogleAuthStatus>;
+  updateAccountMeta: (params: {
+    accountId: string;
+    label?: string;
+    color?: string;
+  }) => Promise<GoogleAuthStatus>;
   listEmails: (params: {
     filter: MailFilter;
     query?: string;
     maxResults?: number;
+    accountIds?: string[];
   }) => Promise<EmailMessage[]>;
-  getThread: (threadId: string) => Promise<EmailThread>;
+  getThread: (params: {
+    accountId: string;
+    threadId: string;
+  }) => Promise<EmailThread>;
   modifyEmail: (params: {
+    accountId: string;
     messageId: string;
     threadId?: string;
     action: 'archive' | 'markRead' | 'markUnread' | 'star' | 'unstar' | 'trash';
   }) => Promise<void>;
   sendEmail: (payload: SendEmailPayload) => Promise<void>;
-  listCalendars: () => Promise<CalendarInfo[]>;
+  listCalendars: (accountIds?: string[]) => Promise<CalendarInfo[]>;
   listCalendarEvents: (params: {
     timeMin: string;
     timeMax: string;
+    accountIds?: string[];
     calendarIds?: string[];
   }) => Promise<CalendarEvent[]>;
   createCalendarEvent: (payload: CreateEventPayload) => Promise<CalendarEvent>;
   rsvpCalendarEvent: (params: {
+    accountId: string;
     calendarId: string;
     eventId: string;
     status: 'accepted' | 'declined' | 'tentative';
   }) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   getAppVersion: () => Promise<string>;
+}
+
+export function calendarKey(accountId: string, calendarId: string): string {
+  return `${accountId}::${calendarId}`;
+}
+
+export function getChatPartitionForAccount(accountId: string | null): string {
+  if (!accountId) return 'persist:google-chat';
+  const slug = accountId
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug ? `persist:google-chat-${slug}` : 'persist:google-chat';
 }
 
 declare global {

@@ -4,7 +4,7 @@ import type {
   MailFilter,
   SendEmailPayload,
 } from '../src/types/hub';
-import { getValidAccessToken } from './googleAuth';
+import { getTargetAccounts, getValidAccessToken } from './googleAuth';
 
 const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -102,7 +102,10 @@ function extractBody(part?: GmailPart): {
   return { html, text, attachments };
 }
 
-function mapGmailMessage(raw: GmailMessageRaw): EmailMessage {
+function mapGmailMessage(
+  raw: GmailMessageRaw,
+  accountId: string,
+): EmailMessage {
   const headers = raw.payload?.headers;
   const fromRaw = getHeader(headers, 'From');
   const { fromName, fromEmail } = parseSender(fromRaw);
@@ -115,6 +118,7 @@ function mapGmailMessage(raw: GmailMessageRaw): EmailMessage {
   return {
     id: raw.id,
     threadId: raw.threadId,
+    accountId,
     from: fromRaw,
     fromName,
     fromEmail,
@@ -132,9 +136,13 @@ function mapGmailMessage(raw: GmailMessageRaw): EmailMessage {
   };
 }
 
-async function gmailFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = await getValidAccessToken();
-  const res = await fetch(`${GMAIL_API}${path}`, {
+async function gmailFetch<T>(
+  accountId: string | undefined,
+  apiPath: string,
+  init?: RequestInit,
+): Promise<T> {
+  const token = await getValidAccessToken(accountId);
+  const res = await fetch(`${GMAIL_API}${apiPath}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -149,11 +157,14 @@ async function gmailFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function listEmails(params: {
-  filter: MailFilter;
-  query?: string;
-  maxResults?: number;
-}): Promise<EmailMessage[]> {
+async function listEmailsForAccount(
+  accountId: string,
+  params: {
+    filter: MailFilter;
+    query?: string;
+    maxResults?: number;
+  },
+): Promise<EmailMessage[]> {
   const queryParts: string[] = [];
   if (params.filter === 'inbox') queryParts.push('in:inbox');
   if (params.filter === 'unread') queryParts.push('in:inbox is:unread');
@@ -161,25 +172,29 @@ export async function listEmails(params: {
   if (params.filter === 'sent') queryParts.push('in:sent');
   if (params.query?.trim()) queryParts.push(params.query.trim());
 
+  const max = params.maxResults ?? 25;
   const urlParams = new URLSearchParams({
-    maxResults: String(params.maxResults ?? 25),
+    maxResults: String(max),
     q: queryParts.join(' '),
   });
 
   const list = await gmailFetch<{
     threads?: { id: string }[];
-  }>(`/threads?${urlParams.toString()}`);
+  }>(accountId, `/threads?${urlParams.toString()}`);
 
   const threadRefs = list.threads ?? [];
   if (threadRefs.length === 0) return [];
 
   const threads = await Promise.all(
-    threadRefs.slice(0, 25).map(async ref => {
+    threadRefs.slice(0, max).map(async ref => {
       try {
         return await gmailFetch<{
           id: string;
           messages?: GmailMessageRaw[];
-        }>(`/threads/${ref.id}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`);
+        }>(
+          accountId,
+          `/threads/${ref.id}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`,
+        );
       } catch {
         return null;
       }
@@ -190,33 +205,86 @@ export async function listEmails(params: {
   for (const t of threads) {
     if (!t?.messages?.length) continue;
     const latest = t.messages[t.messages.length - 1];
-    const mapped = mapGmailMessage(latest);
+    const mapped = mapGmailMessage(latest, accountId);
     mapped.unread = t.messages.some(m => m.labelIds?.includes('UNREAD'));
     mapped.starred = t.messages.some(m => m.labelIds?.includes('STARRED'));
     mapped.messageCount = t.messages.length;
     items.push(mapped);
   }
 
-  return items.sort(
+  return items;
+}
+
+export async function listEmails(params: {
+  filter: MailFilter;
+  query?: string;
+  maxResults?: number;
+  accountIds?: string[];
+}): Promise<EmailMessage[]> {
+  const accounts = getTargetAccounts(params.accountIds);
+  if (accounts.length === 0) return [];
+
+  const perAccountLimit =
+    accounts.length > 1
+      ? Math.max(15, Math.ceil((params.maxResults ?? 30) / accounts.length) + 5)
+      : (params.maxResults ?? 30);
+
+  const settled = await Promise.allSettled(
+    accounts.map(acc =>
+      listEmailsForAccount(acc.id, {
+        filter: params.filter,
+        query: params.query,
+        maxResults: perAccountLimit,
+      }),
+    ),
+  );
+
+  const allEmails: EmailMessage[] = [];
+  let firstError: unknown = null;
+  let succeeded = 0;
+
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      succeeded++;
+      allEmails.push(...result.value);
+    } else if (!firstError) {
+      firstError = result.reason;
+    }
+  }
+
+  if (succeeded === 0 && firstError) {
+    throw firstError instanceof Error
+      ? firstError
+      : new Error(String(firstError));
+  }
+
+  return allEmails.sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
   );
 }
 
-export async function getThread(threadId: string): Promise<EmailThread> {
+export async function getThread(params: {
+  accountId: string;
+  threadId: string;
+}): Promise<EmailThread> {
   const raw = await gmailFetch<{
     id: string;
     messages?: GmailMessageRaw[];
-  }>(`/threads/${threadId}?format=full`);
+  }>(params.accountId, `/threads/${params.threadId}?format=full`);
 
-  const messages = (raw.messages ?? []).map(mapGmailMessage);
+  const messages = (raw.messages ?? []).map(m =>
+    mapGmailMessage(m, params.accountId),
+  );
   return {
     id: raw.id,
+    accountId: params.accountId,
     subject: messages[0]?.subject || '(No subject)',
     messages,
   };
 }
 
 export async function modifyEmail(params: {
+  accountId: string;
   messageId: string;
   threadId?: string;
   action: 'archive' | 'markRead' | 'markUnread' | 'star' | 'unstar' | 'trash';
@@ -226,7 +294,7 @@ export async function modifyEmail(params: {
     : `/messages/${params.messageId}`;
 
   if (params.action === 'trash') {
-    await gmailFetch(`${target}/trash`, { method: 'POST' });
+    await gmailFetch(params.accountId, `${target}/trash`, { method: 'POST' });
     return;
   }
 
@@ -251,7 +319,7 @@ export async function modifyEmail(params: {
       break;
   }
 
-  await gmailFetch(`${target}/modify`, {
+  await gmailFetch(params.accountId, `${target}/modify`, {
     method: 'POST',
     body: JSON.stringify({ addLabelIds, removeLabelIds }),
   });
@@ -271,7 +339,7 @@ export async function sendEmail(payload: SendEmailPayload): Promise<void> {
   const mime = `${headers.join('\r\n')}\r\n\r\n${payload.body}`;
   const raw = encodeBase64Url(mime);
 
-  await gmailFetch('/messages/send', {
+  await gmailFetch(payload.accountId, '/messages/send', {
     method: 'POST',
     body: JSON.stringify({
       raw,

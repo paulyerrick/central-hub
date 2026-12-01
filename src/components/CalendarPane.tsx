@@ -16,10 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type {
-  CalendarEvent,
-  CalendarInfo,
-  CalendarViewMode,
+import {
+  type CalendarEvent,
+  type CalendarInfo,
+  calendarKey,
+  type CalendarViewMode,
+  type GoogleAccount,
 } from '../types/hub';
 
 interface CalendarPaneProps {
@@ -30,7 +32,8 @@ interface CalendarPaneProps {
   startHour: number;
   endHour: number;
   calendars: CalendarInfo[];
-  onToggleCalendar: (id: string) => void;
+  accountMap: Map<string, GoogleAccount>;
+  onToggleCalendar: (accountId: string, calendarId: string) => void;
   events: CalendarEvent[];
   loading: boolean;
   isFocused: boolean;
@@ -163,6 +166,7 @@ export function CalendarPane({
   startHour,
   endHour,
   calendars,
+  accountMap,
   onToggleCalendar,
   events,
   loading,
@@ -252,7 +256,7 @@ export function CalendarPane({
               <Layers className="h-3.5 w-3.5" />
             </button>
             {showCalPicker && (
-              <div className="absolute right-0 top-8 z-30 w-52 rounded-xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+              <div className="absolute right-0 top-8 z-30 w-60 rounded-xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
                 <div className="mb-1.5 flex items-center justify-between px-1.5">
                   <span className="text-[11px] font-semibold text-zinc-500">
                     Calendars
@@ -265,26 +269,39 @@ export function CalendarPane({
                     <X className="h-3 w-3" />
                   </button>
                 </div>
-                {calendars.map(cal => (
-                  <label
-                    key={cal.id}
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={cal.selected}
-                      onChange={() => onToggleCalendar(cal.id)}
-                      className="rounded"
-                    />
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: cal.backgroundColor }}
-                    />
-                    <span className="truncate text-zinc-800 dark:text-zinc-200">
-                      {cal.summary}
-                    </span>
-                  </label>
-                ))}
+                {calendars.map(cal => {
+                  const key = calendarKey(cal.accountId, cal.id);
+                  const acc = accountMap.get(cal.accountId);
+                  return (
+                    <label
+                      key={key}
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={cal.selected}
+                          onChange={() =>
+                            onToggleCalendar(cal.accountId, cal.id)
+                          }
+                          className="rounded"
+                        />
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: cal.backgroundColor }}
+                        />
+                        <span className="truncate text-zinc-800 dark:text-zinc-200">
+                          {cal.summary}
+                        </span>
+                      </div>
+                      {accountMap.size > 1 && acc && (
+                        <span className="shrink-0 text-[10px] text-zinc-400">
+                          {acc.label}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -407,44 +424,58 @@ export function CalendarPane({
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {group.items.map(ev => (
-                      <div
-                        key={ev.id}
-                        onClick={() => setSelectedEvent(ev)}
-                        className="group flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-3 py-2 transition-colors hover:border-blue-400/70 dark:border-zinc-800 dark:bg-zinc-900/70"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span
-                            className="h-8 w-1 shrink-0 rounded-full"
-                            style={{ backgroundColor: ev.color }}
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                              {ev.title}
-                            </p>
-                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                              {ev.allDay
-                                ? 'All day'
-                                : formatTimeRange(ev.start, ev.end)}
-                              {ev.location ? ` · ${ev.location}` : ''}
-                            </p>
+                    {group.items.map(ev => {
+                      const acc = accountMap.get(ev.accountId);
+                      return (
+                        <div
+                          key={`${ev.accountId}:${ev.id}`}
+                          onClick={() => setSelectedEvent(ev)}
+                          className="group flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-3 py-2 transition-colors hover:border-blue-400/70 dark:border-zinc-800 dark:bg-zinc-900/70"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className="h-8 w-1 shrink-0 rounded-full"
+                              style={{ backgroundColor: ev.color }}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {ev.title}
+                                </p>
+                                {accountMap.size > 1 && acc && (
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-1.5 py-0.2 text-[9.5px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full"
+                                      style={{ backgroundColor: acc.color }}
+                                    />
+                                    {acc.label}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {ev.allDay
+                                  ? 'All day'
+                                  : formatTimeRange(ev.start, ev.end)}
+                                {ev.location ? ` · ${ev.location}` : ''}
+                              </p>
+                            </div>
                           </div>
+                          {ev.meetLink && (
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                onOpenExternal(ev.meetLink!);
+                              }}
+                              className="flex shrink-0 items-center gap-1 rounded-md bg-emerald-600/15 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white dark:text-emerald-400 dark:hover:text-white"
+                            >
+                              <Video className="h-3 w-3" />
+                              Join
+                            </button>
+                          )}
                         </div>
-                        {ev.meetLink && (
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              onOpenExternal(ev.meetLink!);
-                            }}
-                            className="flex shrink-0 items-center gap-1 rounded-md bg-emerald-600/15 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white dark:text-emerald-400 dark:hover:text-white"
-                          >
-                            <Video className="h-3 w-3" />
-                            Join
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -493,7 +524,7 @@ export function CalendarPane({
                       <div className="mt-1 space-y-1">
                         {allDayEvents.map(ev => (
                           <button
-                            key={ev.id}
+                            key={`${ev.accountId}:${ev.id}`}
                             type="button"
                             onClick={() => setSelectedEvent(ev)}
                             style={{ backgroundColor: ev.color }}
@@ -583,7 +614,7 @@ export function CalendarPane({
                           event.selfResponseStatus === 'needsAction';
                         return (
                           <div
-                            key={event.id}
+                            key={`${event.accountId}:${event.id}`}
                             onClick={() => setSelectedEvent(event)}
                             style={{
                               top: `${top + 1}px`,
@@ -653,11 +684,28 @@ export function CalendarPane({
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
                   {selectedEvent.title}
                 </h3>
-                <p className="mt-0.5 flex items-center gap-1 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
                   <Clock className="h-3 w-3" />
-                  {selectedEvent.allDay
-                    ? 'All day'
-                    : formatTimeRange(selectedEvent.start, selectedEvent.end)}
+                  <span>
+                    {selectedEvent.allDay
+                      ? 'All day'
+                      : formatTimeRange(selectedEvent.start, selectedEvent.end)}
+                  </span>
+                  {accountMap.size > 1 &&
+                    accountMap.get(selectedEvent.accountId) && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-1.5 py-0.2 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: accountMap.get(
+                              selectedEvent.accountId,
+                            )?.color,
+                          }}
+                        />
+                        {accountMap.get(selectedEvent.accountId)?.label} ·{' '}
+                        {selectedEvent.calendarName}
+                      </span>
+                    )}
                 </p>
               </div>
             </div>

@@ -18,6 +18,12 @@ export default function App() {
   const [quickEventOpen, setQuickEventOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'layout' | 'google'>('layout');
+
+  const openSettings = useCallback((tab: 'layout' | 'google' = 'layout') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
 
   const openExternal = useCallback((url: string) => {
     if (window.centralHub) {
@@ -39,7 +45,6 @@ export default function App() {
         const currentlyVisible = Object.values(prev.visiblePanes).filter(
           Boolean,
         ).length;
-        // Prevent hiding the last remaining pane
         if (prev.visiblePanes[pane] && currentlyVisible <= 1) {
           return prev;
         }
@@ -87,6 +92,18 @@ export default function App() {
     hub.updatePrefs({ theme: next });
   }, [hub]);
 
+  const handleAddAccountFromMenu = useCallback(() => {
+    if (hub.authStatus.hasCredentials) {
+      void hub.signInGoogle().then(res => {
+        if (!res.ok) {
+          openSettings('google');
+        }
+      });
+    } else {
+      openSettings('google');
+    }
+  }, [hub, openSettings]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -102,8 +119,14 @@ export default function App() {
         setCommandOpen(v => !v);
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        hub.cycleAccountFilter();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
+        setSettingsTab('layout');
         setSettingsOpen(v => !v);
         return;
       }
@@ -141,25 +164,37 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [applyPreset, toggleFocus]);
+  }, [applyPreset, toggleFocus, hub]);
 
   const activePanes = useMemo(() => {
     if (hub.prefs.focusedPane) return [hub.prefs.focusedPane];
     return hub.prefs.paneOrder.filter(id => hub.prefs.visiblePanes[id]);
   }, [hub.prefs.focusedPane, hub.prefs.paneOrder, hub.prefs.visiblePanes]);
 
+  const showAccountBadges =
+    hub.activeAccountFilter === 'all' && hub.accounts.length > 1;
+
+  const defaultComposeAccountId =
+    hub.activeAccountFilter !== 'all'
+      ? hub.activeAccountFilter
+      : hub.accounts[0]?.id;
+
   const renderPane = (pane: PaneId) => {
     if (pane === 'mail') {
       return (
         <MailPane
           emails={hub.emails}
+          accountMap={hub.accountMap}
+          showAccountBadges={showAccountBadges}
           filter={hub.mailFilter}
           onFilterChange={hub.setMailFilter}
           query={hub.mailQuery}
           onQueryChange={hub.setMailQuery}
           selectedThreadId={hub.selectedThreadId}
           selectedThread={hub.selectedThread}
-          onSelectThread={id => void hub.selectThread(id)}
+          onSelectThread={(id, accountId) =>
+            void hub.selectThread(id, accountId)
+          }
           loading={hub.loadingMail}
           loadingThread={hub.loadingThread}
           density={hub.prefs.density}
@@ -183,6 +218,7 @@ export default function App() {
           startHour={hub.prefs.calendarStartHour}
           endHour={hub.prefs.calendarEndHour}
           calendars={hub.calendars}
+          accountMap={hub.accountMap}
           onToggleCalendar={hub.toggleCalendarSelection}
           events={hub.events}
           loading={hub.loadingCalendar}
@@ -199,6 +235,9 @@ export default function App() {
       <ChatPane
         mode={hub.prefs.chatMode}
         chatUrl={hub.prefs.chatUrl}
+        accounts={hub.accounts}
+        activeChatAccountId={hub.activeChatAccountId}
+        onSelectChatAccount={hub.setActiveChatAccountId}
         onModeChange={mode => hub.updatePrefs({ chatMode: mode })}
         isFocused={hub.prefs.focusedPane === 'chat'}
         onToggleFocus={() => toggleFocus('chat')}
@@ -211,15 +250,20 @@ export default function App() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <TopBar
         prefs={hub.prefs}
-        authStatus={hub.authStatus}
         isLiveGoogle={hub.isLiveGoogle}
+        accounts={hub.accounts}
+        activeAccountFilter={hub.activeAccountFilter}
         unreadCount={hub.unreadCount}
+        unreadByAccount={hub.unreadByAccount}
         events={hub.events}
         syncing={hub.loadingMail || hub.loadingCalendar}
+        onSelectAccountFilter={hub.setActiveAccountFilter}
+        onAddAccount={handleAddAccountFromMenu}
+        onManageAccounts={() => openSettings('google')}
         onTogglePane={togglePane}
         onApplyPreset={applyPreset}
         onOpenCommandPalette={() => setCommandOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettings('layout')}
         onRefresh={() => void hub.refreshAll()}
         onCycleTheme={cycleTheme}
         onOpenExternal={openExternal}
@@ -233,7 +277,7 @@ export default function App() {
           </div>
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettings('google')}
             className="rounded bg-white/20 px-2 py-0.5 text-[11px] font-medium hover:bg-white/30"
           >
             Check Connection
@@ -253,6 +297,8 @@ export default function App() {
       {/* Modals */}
       <ComposeModal
         open={composeOpen}
+        accounts={hub.accounts}
+        defaultAccountId={defaultComposeAccountId}
         onClose={() => setComposeOpen(false)}
         onSend={hub.sendEmailAction}
       />
@@ -261,6 +307,7 @@ export default function App() {
         open={quickEventOpen}
         defaultDate={hub.selectedDate}
         calendars={hub.calendars}
+        accountMap={hub.accountMap}
         onClose={() => setQuickEventOpen(false)}
         onCreate={hub.createEventAction}
       />
@@ -269,24 +316,28 @@ export default function App() {
         open={commandOpen}
         emails={hub.emails}
         events={hub.events}
+        accounts={hub.accounts}
+        accountMap={hub.accountMap}
         onClose={() => setCommandOpen(false)}
-        onSelectEmail={threadId => {
+        onSelectEmail={(threadId, accountId) => {
           hub.updatePrefs(prev => ({
             ...prev,
             visiblePanes: { ...prev.visiblePanes, mail: true },
           }));
-          void hub.selectThread(threadId);
+          void hub.selectThread(threadId, accountId);
         }}
+        onSelectAccountFilter={hub.setActiveAccountFilter}
         onOpenExternal={openExternal}
         onCompose={() => setComposeOpen(true)}
         onNewEvent={() => setQuickEventOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettings('google')}
         onRefresh={() => void hub.refreshAll()}
         onShowAllPanes={() => applyPreset('all')}
       />
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsTab}
         prefs={hub.prefs}
         authStatus={hub.authStatus}
         onClose={() => setSettingsOpen(false)}
@@ -295,6 +346,7 @@ export default function App() {
         onImportCredentialsFile={hub.importCredentialsFile}
         onSignInGoogle={hub.signInGoogle}
         onSignOutGoogle={hub.signOutGoogle}
+        onUpdateAccountMeta={hub.updateAccountMeta}
         onOpenExternal={openExternal}
       />
 

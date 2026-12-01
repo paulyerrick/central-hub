@@ -11,15 +11,19 @@ const api: CentralHubAPI = {
   importGoogleCredentialsFile: () =>
     ipcRenderer.invoke('auth:importCredentialsFile'),
   signInGoogle: () => ipcRenderer.invoke('auth:signIn'),
-  signOutGoogle: () => ipcRenderer.invoke('auth:signOut'),
+  signOutGoogle: accountId => ipcRenderer.invoke('auth:signOut', accountId),
+  updateAccountMeta: params =>
+    ipcRenderer.invoke('auth:updateAccountMeta', params),
 
   listEmails: params => ipcRenderer.invoke('gmail:list', params),
-  getThread: threadId => ipcRenderer.invoke('gmail:getThread', threadId),
+  getThread: params => ipcRenderer.invoke('gmail:getThread', params),
   modifyEmail: params => ipcRenderer.invoke('gmail:modify', params),
   sendEmail: payload => ipcRenderer.invoke('gmail:send', payload),
 
-  listCalendars: () => ipcRenderer.invoke('calendar:listCalendars'),
-  listCalendarEvents: params => ipcRenderer.invoke('calendar:listEvents', params),
+  listCalendars: accountIds =>
+    ipcRenderer.invoke('calendar:listCalendars', accountIds),
+  listCalendarEvents: params =>
+    ipcRenderer.invoke('calendar:listEvents', params),
   createCalendarEvent: payload =>
     ipcRenderer.invoke('calendar:createEvent', payload),
   rsvpCalendarEvent: params => ipcRenderer.invoke('calendar:rsvp', params),

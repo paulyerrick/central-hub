@@ -1,5 +1,6 @@
 import {
   Calendar,
+  Layers,
   LayoutGrid,
   Mail,
   PenSquare,
@@ -7,17 +8,25 @@ import {
   RefreshCw,
   Search,
   Settings,
+  User,
   Video,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { CalendarEvent, EmailMessage } from '../types/hub';
+import type {
+  CalendarEvent,
+  EmailMessage,
+  GoogleAccount,
+} from '../types/hub';
 
 interface CommandPaletteProps {
   open: boolean;
   emails: EmailMessage[];
   events: CalendarEvent[];
+  accounts: GoogleAccount[];
+  accountMap: Map<string, GoogleAccount>;
   onClose: () => void;
-  onSelectEmail: (threadId: string) => void;
+  onSelectEmail: (threadId: string, accountId: string) => void;
+  onSelectAccountFilter: (next: 'all' | string) => void;
   onOpenExternal: (url: string) => void;
   onCompose: () => void;
   onNewEvent: () => void;
@@ -30,8 +39,11 @@ export function CommandPalette({
   open,
   emails,
   events,
+  accounts,
+  accountMap,
   onClose,
   onSelectEmail,
+  onSelectAccountFilter,
   onOpenExternal,
   onCompose,
   onNewEvent,
@@ -72,10 +84,35 @@ export function CommandPalette({
 
   if (!open) return null;
 
+  const accountActions =
+    accounts.length > 1
+      ? [
+          {
+            label: 'Switch to All Accounts (Unified View)',
+            Icon: Layers,
+            dotColor: undefined as string | undefined,
+            run: () => {
+              onSelectAccountFilter('all');
+              onClose();
+            },
+          },
+          ...accounts.map(acc => ({
+            label: `Switch Account: ${acc.label} (${acc.email})`,
+            Icon: User,
+            dotColor: acc.color,
+            run: () => {
+              onSelectAccountFilter(acc.id);
+              onClose();
+            },
+          })),
+        ]
+      : [];
+
   const actions = [
     {
       label: 'Compose New Email',
       Icon: PenSquare,
+      dotColor: undefined as string | undefined,
       run: () => {
         onClose();
         onCompose();
@@ -84,14 +121,17 @@ export function CommandPalette({
     {
       label: 'Create Calendar Event',
       Icon: Plus,
+      dotColor: undefined as string | undefined,
       run: () => {
         onClose();
         onNewEvent();
       },
     },
+    ...accountActions,
     {
       label: 'Show All 3 Panes (Mail + Calendar + Chat)',
       Icon: LayoutGrid,
+      dotColor: undefined as string | undefined,
       run: () => {
         onShowAllPanes();
         onClose();
@@ -100,14 +140,16 @@ export function CommandPalette({
     {
       label: 'Sync Gmail & Calendar',
       Icon: RefreshCw,
+      dotColor: undefined as string | undefined,
       run: () => {
         onRefresh();
         onClose();
       },
     },
     {
-      label: 'Customize Layout & Google Connection',
+      label: 'Customize Layout & Google Accounts',
       Icon: Settings,
+      dotColor: undefined as string | undefined,
       run: () => {
         onClose();
         onOpenSettings();
@@ -130,7 +172,7 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Search emails, calendar events, or run an action..."
+            placeholder="Search emails, events, accounts, or run an action..."
             autoFocus
             className="flex-1 bg-transparent text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100"
           />
@@ -145,14 +187,21 @@ export function CommandPalette({
               <p className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                 Quick Actions
               </p>
-              {actions.map(({ label, Icon, run }) => (
+              {actions.map(({ label, Icon, dotColor, run }) => (
                 <button
                   key={label}
                   type="button"
                   onClick={run}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
-                  <Icon className="h-3.5 w-3.5 text-zinc-400" />
+                  {dotColor ? (
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full"
+                      style={{ backgroundColor: dotColor }}
+                    />
+                  ) : (
+                    <Icon className="h-3.5 w-3.5 text-zinc-400" />
+                  )}
                   {label}
                 </button>
               ))}
@@ -164,29 +213,41 @@ export function CommandPalette({
               <p className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                 Gmail
               </p>
-              {matchingEmails.map(email => (
-                <button
-                  key={email.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectEmail(email.threadId);
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Mail className="h-3.5 w-3.5 shrink-0 text-red-500" />
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                        {email.subject}
-                      </p>
-                      <p className="truncate text-[11px] text-zinc-400">
-                        {email.fromName}
-                      </p>
+              {matchingEmails.map(email => {
+                const acc = accountMap.get(email.accountId);
+                return (
+                  <button
+                    key={`${email.accountId}:${email.id}`}
+                    type="button"
+                    onClick={() => {
+                      onSelectEmail(email.threadId, email.accountId);
+                      onClose();
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Mail className="h-3.5 w-3.5 shrink-0 text-red-500" />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                          {email.subject}
+                        </p>
+                        <p className="truncate text-[11px] text-zinc-400">
+                          {email.fromName}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))}
+                    {accounts.length > 1 && acc && (
+                      <span className="flex shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: acc.color }}
+                        />
+                        {acc.label}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -195,43 +256,47 @@ export function CommandPalette({
               <p className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                 Calendar
               </p>
-              {matchingEvents.map(ev => (
-                <div
-                  key={ev.id}
-                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Calendar className="h-3.5 w-3.5 shrink-0 text-blue-500" />
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                        {ev.title}
-                      </p>
-                      <p className="truncate text-[11px] text-zinc-400">
-                        {ev.allDay
-                          ? 'All day'
-                          : new Date(ev.start).toLocaleString([], {
-                              weekday: 'short',
-                              hour: 'numeric',
-                              minute: '2-digit',
-                            })}
-                      </p>
+              {matchingEvents.map(ev => {
+                const acc = accountMap.get(ev.accountId);
+                return (
+                  <div
+                    key={`${ev.accountId}:${ev.id}`}
+                    className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Calendar className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                          {ev.title}
+                        </p>
+                        <p className="truncate text-[11px] text-zinc-400">
+                          {ev.allDay
+                            ? 'All day'
+                            : new Date(ev.start).toLocaleString([], {
+                                weekday: 'short',
+                                hour: 'numeric',
+                                minute: '2-digit',
+                              })}
+                          {accounts.length > 1 && acc ? ` · ${acc.label}` : ''}
+                        </p>
+                      </div>
                     </div>
+                    {ev.meetLink && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenExternal(ev.meetLink!);
+                          onClose();
+                        }}
+                        className="flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                      >
+                        <Video className="h-3 w-3" />
+                        Join
+                      </button>
+                    )}
                   </div>
-                  {ev.meetLink && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenExternal(ev.meetLink!);
-                        onClose();
-                      }}
-                      className="flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
-                    >
-                      <Video className="h-3 w-3" />
-                      Join
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

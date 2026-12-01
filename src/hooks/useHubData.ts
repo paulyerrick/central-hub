@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEMO_ACCOUNTS,
   DEMO_CALENDARS,
   DEMO_EMAILS,
   DEMO_EVENTS,
   DEMO_THREADS,
 } from '../data/demoData';
-import type {
-  CalendarEvent,
-  CalendarInfo,
-  CreateEventPayload,
-  EmailMessage,
-  EmailThread,
-  GoogleAuthStatus,
-  LayoutPreferences,
-  MailFilter,
-  SendEmailPayload,
+import {
+  type CalendarEvent,
+  type CalendarInfo,
+  calendarKey,
+  type CreateEventPayload,
+  type EmailMessage,
+  type EmailThread,
+  type GoogleAccount,
+  type GoogleAuthStatus,
+  type LayoutPreferences,
+  type MailFilter,
+  type SendEmailPayload,
 } from '../types/hub';
 
 export const DEFAULT_PREFS: LayoutPreferences = {
@@ -33,6 +36,8 @@ export const DEFAULT_PREFS: LayoutPreferences = {
   chatUrl: 'https://chat.google.com',
   dataSource: 'demo',
   refreshIntervalMinutes: 2,
+  activeAccountFilter: 'all',
+  activeChatAccountId: null,
 };
 
 const LOCAL_PREFS_KEY = 'central-hub-prefs-v1';
@@ -44,6 +49,7 @@ export function useHubData() {
   const [authStatus, setAuthStatus] = useState<GoogleAuthStatus>({
     connected: false,
     hasCredentials: false,
+    accounts: [],
   });
 
   // Mail state
@@ -53,7 +59,10 @@ export function useHubData() {
   const [demoThreads, setDemoThreads] =
     useState<Record<string, EmailThread>>(DEMO_THREADS);
   const [liveEmails, setLiveEmails] = useState<EmailMessage[]>([]);
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [selectedThreadKey, setSelectedThreadKey] = useState<{
+    accountId: string;
+    threadId: string;
+  } | null>(null);
   const [selectedThread, setSelectedThread] = useState<EmailThread | null>(
     null,
   );
@@ -90,7 +99,6 @@ export function useHubData() {
             window.centralHub.getAuthStatus(),
           ]);
           if (!active) return;
-          // Auto-switch to google if already connected
           const mergedPrefs: LayoutPreferences = {
             ...DEFAULT_PREFS,
             ...loadedPrefs,
@@ -102,7 +110,10 @@ export function useHubData() {
                   : 'demo',
           };
           setPrefsState(mergedPrefs);
-          setAuthStatus(status);
+          setAuthStatus({
+            ...status,
+            accounts: status.accounts ?? [],
+          });
         } else {
           const raw = localStorage.getItem(LOCAL_PREFS_KEY);
           if (raw) {
@@ -121,10 +132,16 @@ export function useHubData() {
   }, []);
 
   const updatePrefs = useCallback(
-    (updater: Partial<LayoutPreferences> | ((p: LayoutPreferences) => LayoutPreferences)) => {
+    (
+      updater:
+        | Partial<LayoutPreferences>
+        | ((p: LayoutPreferences) => LayoutPreferences),
+    ) => {
       setPrefsState(prev => {
         const next =
-          typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+          typeof updater === 'function'
+            ? updater(prev)
+            : { ...prev, ...updater };
         if (window.centralHub) {
           void window.centralHub.savePreferences(next);
         } else {
@@ -152,7 +169,75 @@ export function useHubData() {
 
   const isLiveGoogle = prefs.dataSource === 'google' && authStatus.connected;
 
-  // Fetch live Gmail
+  // Active accounts list (Live Google accounts or Demo accounts)
+  const accounts: GoogleAccount[] = useMemo(
+    () => (isLiveGoogle ? authStatus.accounts : DEMO_ACCOUNTS),
+    [isLiveGoogle, authStatus.accounts],
+  );
+
+  const accountMap = useMemo(() => {
+    const map = new Map<string, GoogleAccount>();
+    for (const acc of accounts) {
+      map.set(acc.id, acc);
+    }
+    return map;
+  }, [accounts]);
+
+  // Normalized active account filter (falls back to 'all' if stored account was removed or switched modes)
+  const activeAccountFilter: 'all' | string = useMemo(() => {
+    if (prefs.activeAccountFilter === 'all') return 'all';
+    return accountMap.has(prefs.activeAccountFilter)
+      ? prefs.activeAccountFilter
+      : 'all';
+  }, [prefs.activeAccountFilter, accountMap]);
+
+  // Normalized active chat account (always points to a valid account when available)
+  const activeChatAccountId: string | null = useMemo(() => {
+    if (
+      prefs.activeChatAccountId &&
+      accountMap.has(prefs.activeChatAccountId)
+    ) {
+      return prefs.activeChatAccountId;
+    }
+    if (activeAccountFilter !== 'all' && accountMap.has(activeAccountFilter)) {
+      return activeAccountFilter;
+    }
+    return accounts[0]?.id ?? null;
+  }, [prefs.activeChatAccountId, activeAccountFilter, accountMap, accounts]);
+
+  const setActiveAccountFilter = useCallback(
+    (next: 'all' | string) => {
+      updatePrefs(prev => ({
+        ...prev,
+        activeAccountFilter: next,
+        // When selecting a single account, also sync Google Chat to that account
+        activeChatAccountId:
+          next !== 'all' ? next : prev.activeChatAccountId,
+      }));
+    },
+    [updatePrefs],
+  );
+
+  const setActiveChatAccountId = useCallback(
+    (accountId: string) => {
+      updatePrefs({ activeChatAccountId: accountId });
+    },
+    [updatePrefs],
+  );
+
+  const cycleAccountFilter = useCallback(() => {
+    if (accounts.length <= 1) return;
+    const sequence: ('all' | string)[] = ['all', ...accounts.map(a => a.id)];
+    const currentIdx = sequence.indexOf(activeAccountFilter);
+    const next = sequence[(currentIdx + 1) % sequence.length];
+    setActiveAccountFilter(next);
+    const acc = next === 'all' ? null : accountMap.get(next);
+    showToast(
+      acc ? `Switched to ${acc.label} (${acc.email})` : 'Showing All Accounts',
+    );
+  }, [accounts, activeAccountFilter, setActiveAccountFilter, accountMap, showToast]);
+
+  // Fetch live Gmail across ALL connected accounts (so unified & filtered switching is instant)
   const refreshMail = useCallback(async () => {
     if (!isLiveGoogle || !window.centralHub) return;
     setLoadingMail(true);
@@ -161,7 +246,7 @@ export function useHubData() {
       const list = await window.centralHub.listEmails({
         filter: mailFilter,
         query: mailQuery,
-        maxResults: 30,
+        maxResults: 35,
       });
       setLiveEmails(list);
       setLastSyncedAt(new Date());
@@ -172,7 +257,7 @@ export function useHubData() {
     }
   }, [isLiveGoogle, mailFilter, mailQuery]);
 
-  // Fetch live Calendar
+  // Fetch live Calendar across ALL connected accounts
   const refreshCalendar = useCallback(async () => {
     if (!isLiveGoogle || !window.centralHub) return;
     setLoadingCalendar(true);
@@ -193,11 +278,16 @@ export function useHubData() {
         }),
       ]);
       setCalendars(prev => {
-        const prevMap = new Map(prev.map(c => [c.id, c.selected]));
-        return cals.map(c => ({
-          ...c,
-          selected: prevMap.has(c.id) ? Boolean(prevMap.get(c.id)) : c.selected,
-        }));
+        const prevMap = new Map(
+          prev.map(c => [calendarKey(c.accountId, c.id), c.selected]),
+        );
+        return cals.map(c => {
+          const key = calendarKey(c.accountId, c.id);
+          return {
+            ...c,
+            selected: prevMap.has(key) ? Boolean(prevMap.get(key)) : c.selected,
+          };
+        });
       });
       setLiveEvents(evs);
       setLastSyncedAt(new Date());
@@ -219,13 +309,13 @@ export function useHubData() {
     showToast('Synced Gmail & Calendar');
   }, [isLiveGoogle, refreshMail, refreshCalendar, showToast]);
 
-  // Trigger fetches when live mode or filters change
+  // Trigger fetches when live mode, accounts, or filters change
   useEffect(() => {
     if (!prefsLoaded) return;
     if (isLiveGoogle) {
       void refreshMail();
     }
-  }, [prefsLoaded, isLiveGoogle, refreshMail]);
+  }, [prefsLoaded, isLiveGoogle, authStatus.accounts.length, refreshMail]);
 
   useEffect(() => {
     if (!prefsLoaded) return;
@@ -234,7 +324,7 @@ export function useHubData() {
     } else {
       setCalendars(DEMO_CALENDARS);
     }
-  }, [prefsLoaded, isLiveGoogle, refreshCalendar]);
+  }, [prefsLoaded, isLiveGoogle, authStatus.accounts.length, refreshCalendar]);
 
   // Background auto-refresh in live mode
   useEffect(() => {
@@ -247,11 +337,20 @@ export function useHubData() {
     return () => window.clearInterval(id);
   }, [isLiveGoogle, prefs.refreshIntervalMinutes, refreshMail, refreshCalendar]);
 
-  // Filtered emails list
+  // Filtered emails list (respects activeAccountFilter)
   const emails = useMemo(() => {
-    if (isLiveGoogle) return liveEmails;
+    if (isLiveGoogle) {
+      if (activeAccountFilter === 'all') return liveEmails;
+      return liveEmails.filter(m => m.accountId === activeAccountFilter);
+    }
     const q = mailQuery.trim().toLowerCase();
     return demoEmails.filter(m => {
+      if (
+        activeAccountFilter !== 'all' &&
+        m.accountId !== activeAccountFilter
+      ) {
+        return false;
+      }
       if (mailFilter === 'inbox' && !m.labels.includes('INBOX')) return false;
       if (
         mailFilter === 'unread' &&
@@ -267,16 +366,40 @@ export function useHubData() {
         m.snippet.toLowerCase().includes(q)
       );
     });
-  }, [isLiveGoogle, liveEmails, demoEmails, mailFilter, mailQuery]);
+  }, [
+    isLiveGoogle,
+    liveEmails,
+    demoEmails,
+    activeAccountFilter,
+    mailFilter,
+    mailQuery,
+  ]);
 
-  // Filtered events list
+  // Calendars visible under current account filter
+  const visibleCalendars = useMemo(() => {
+    if (activeAccountFilter === 'all') return calendars;
+    return calendars.filter(c => c.accountId === activeAccountFilter);
+  }, [calendars, activeAccountFilter]);
+
+  // Filtered events list (respects activeAccountFilter & calendar selection)
   const events = useMemo(() => {
     const source = isLiveGoogle ? liveEvents : demoEvents;
-    const activeCalIds = new Set(
-      calendars.filter(c => c.selected).map(c => c.id),
+    const activeCalKeys = new Set(
+      visibleCalendars
+        .filter(c => c.selected)
+        .map(c => calendarKey(c.accountId, c.id)),
     );
     return source.filter(ev => {
-      if (activeCalIds.size > 0 && !activeCalIds.has(ev.calendarId)) {
+      if (
+        activeAccountFilter !== 'all' &&
+        ev.accountId !== activeAccountFilter
+      ) {
+        return false;
+      }
+      if (
+        activeCalKeys.size > 0 &&
+        !activeCalKeys.has(calendarKey(ev.accountId, ev.calendarId))
+      ) {
         return false;
       }
       if (!prefs.showDeclinedEvents && ev.selfResponseStatus === 'declined') {
@@ -288,23 +411,49 @@ export function useHubData() {
     isLiveGoogle,
     liveEvents,
     demoEvents,
-    calendars,
+    visibleCalendars,
+    activeAccountFilter,
     prefs.showDeclinedEvents,
   ]);
 
-  const unreadCount = useMemo(() => {
+  // Unread counts per account + total
+  const unreadByAccount = useMemo(() => {
     const source = isLiveGoogle ? liveEmails : demoEmails;
-    return source.filter(m => m.unread && m.labels.includes('INBOX')).length;
+    const counts: Record<string, number> = {};
+    for (const m of source) {
+      if (m.unread && m.labels.includes('INBOX')) {
+        counts[m.accountId] = (counts[m.accountId] ?? 0) + 1;
+      }
+    }
+    return counts;
   }, [isLiveGoogle, liveEmails, demoEmails]);
+
+  const unreadCount = useMemo(() => {
+    if (activeAccountFilter !== 'all') {
+      return unreadByAccount[activeAccountFilter] ?? 0;
+    }
+    return Object.values(unreadByAccount).reduce((sum, n) => sum + n, 0);
+  }, [activeAccountFilter, unreadByAccount]);
+
+  const selectedThreadId = selectedThreadKey?.threadId ?? null;
 
   // Open thread
   const selectThread = useCallback(
-    async (threadId: string | null) => {
-      setSelectedThreadId(threadId);
+    async (threadId: string | null, accountId?: string) => {
       if (!threadId) {
+        setSelectedThreadKey(null);
         setSelectedThread(null);
         return;
       }
+
+      const sourceList = isLiveGoogle ? liveEmails : demoEmails;
+      const resolvedAccountId =
+        accountId ??
+        sourceList.find(m => m.threadId === threadId)?.accountId ??
+        accounts[0]?.id ??
+        '';
+
+      setSelectedThreadKey({ accountId: resolvedAccountId, threadId });
 
       if (!isLiveGoogle) {
         const thread = demoThreads[threadId];
@@ -312,7 +461,9 @@ export function useHubData() {
           setSelectedThread(thread);
           setDemoEmails(prev =>
             prev.map(m =>
-              m.threadId === threadId ? { ...m, unread: false } : m,
+              m.threadId === threadId && m.accountId === resolvedAccountId
+                ? { ...m, unread: false }
+                : m,
             ),
           );
         }
@@ -322,17 +473,22 @@ export function useHubData() {
       if (!window.centralHub) return;
       setLoadingThread(true);
       try {
-        const thread = await window.centralHub.getThread(threadId);
+        const thread = await window.centralHub.getThread({
+          accountId: resolvedAccountId,
+          threadId,
+        });
         setSelectedThread(thread);
-        // Mark as read automatically when opening
         const hasUnread = thread.messages.some(m => m.unread);
         if (hasUnread) {
           setLiveEmails(prev =>
             prev.map(m =>
-              m.threadId === threadId ? { ...m, unread: false } : m,
+              m.threadId === threadId && m.accountId === resolvedAccountId
+                ? { ...m, unread: false }
+                : m,
             ),
           );
           void window.centralHub.modifyEmail({
+            accountId: resolvedAccountId,
             messageId: thread.messages[thread.messages.length - 1].id,
             threadId,
             action: 'markRead',
@@ -346,21 +502,30 @@ export function useHubData() {
         setLoadingThread(false);
       }
     },
-    [isLiveGoogle, demoThreads, showToast],
+    [isLiveGoogle, liveEmails, demoEmails, demoThreads, accounts, showToast],
   );
 
   // Modify email action
   const modifyEmailAction = useCallback(
     async (
       email: EmailMessage,
-      action: 'archive' | 'markRead' | 'markUnread' | 'star' | 'unstar' | 'trash',
+      action:
+        | 'archive'
+        | 'markRead'
+        | 'markUnread'
+        | 'star'
+        | 'unstar'
+        | 'trash',
     ) => {
+      const sameThread = (m: EmailMessage) =>
+        m.threadId === email.threadId && m.accountId === email.accountId;
+
       const applyLocal = (list: EmailMessage[]) => {
         if (action === 'archive' || action === 'trash') {
-          return list.filter(m => m.threadId !== email.threadId);
+          return list.filter(m => !sameThread(m));
         }
         return list.map(m => {
-          if (m.threadId !== email.threadId) return m;
+          if (!sameThread(m)) return m;
           if (action === 'markRead') return { ...m, unread: false };
           if (action === 'markUnread') return { ...m, unread: true };
           if (action === 'star') return { ...m, starred: true };
@@ -370,8 +535,11 @@ export function useHubData() {
       };
 
       if (action === 'archive' || action === 'trash') {
-        if (selectedThreadId === email.threadId) {
-          setSelectedThreadId(null);
+        if (
+          selectedThreadKey?.threadId === email.threadId &&
+          selectedThreadKey?.accountId === email.accountId
+        ) {
+          setSelectedThreadKey(null);
           setSelectedThread(null);
         }
       }
@@ -397,6 +565,7 @@ export function useHubData() {
       setLiveEmails(applyLocal);
       try {
         await window.centralHub?.modifyEmail({
+          accountId: email.accountId,
           messageId: email.id,
           threadId: email.threadId,
           action,
@@ -415,19 +584,29 @@ export function useHubData() {
         void refreshMail();
       }
     },
-    [isLiveGoogle, selectedThreadId, showToast, refreshMail],
+    [isLiveGoogle, selectedThreadKey, showToast, refreshMail],
   );
 
   // Send email / reply
   const sendEmailAction = useCallback(
     async (payload: SendEmailPayload) => {
+      const senderAccountId =
+        payload.accountId ??
+        (activeAccountFilter !== 'all'
+          ? activeAccountFilter
+          : accounts[0]?.id) ??
+        '';
+      const senderAccount = accountMap.get(senderAccountId);
+
       if (!isLiveGoogle) {
+        const senderEmail = senderAccount?.email || 'paul@company.com';
         const newMsg: EmailMessage = {
           id: `demo-sent-${Date.now()}`,
           threadId: payload.threadId || `demo-t-${Date.now()}`,
-          from: 'Me <me@company.com>',
+          accountId: senderAccountId || accounts[0]?.id || '',
+          from: `Me <${senderEmail}>`,
           fromName: 'Me',
-          fromEmail: 'me@company.com',
+          fromEmail: senderEmail,
           to: payload.to,
           subject: payload.subject,
           snippet: payload.body.slice(0, 120),
@@ -448,7 +627,7 @@ export function useHubData() {
             ...prev,
             [payload.threadId!]: updatedThread,
           }));
-          if (selectedThreadId === payload.threadId) {
+          if (selectedThreadKey?.threadId === payload.threadId) {
             setSelectedThread(updatedThread);
           }
         } else {
@@ -457,28 +636,51 @@ export function useHubData() {
             ...prev,
             [newMsg.threadId]: {
               id: newMsg.threadId,
+              accountId: newMsg.accountId,
               subject: newMsg.subject,
               messages: [newMsg],
             },
           }));
         }
-        showToast('Sent (Demo Mode)');
+        showToast(`Sent from ${senderAccount?.label ?? senderEmail} (Demo)`);
         return;
       }
 
-      await window.centralHub?.sendEmail(payload);
-      showToast('Email sent');
-      if (payload.threadId && selectedThreadId === payload.threadId) {
-        void selectThread(payload.threadId);
+      await window.centralHub?.sendEmail({
+        ...payload,
+        accountId: senderAccountId,
+      });
+      showToast(
+        senderAccount ? `Sent from ${senderAccount.email}` : 'Email sent',
+      );
+      if (payload.threadId && selectedThreadKey?.threadId === payload.threadId) {
+        void selectThread(payload.threadId, senderAccountId);
       }
       void refreshMail();
     },
-    [isLiveGoogle, demoThreads, selectedThreadId, showToast, selectThread, refreshMail],
+    [
+      isLiveGoogle,
+      activeAccountFilter,
+      accounts,
+      accountMap,
+      demoThreads,
+      selectedThreadKey,
+      showToast,
+      selectThread,
+      refreshMail,
+    ],
   );
 
   // Create calendar event
   const createEventAction = useCallback(
     async (payload: CreateEventPayload) => {
+      const targetAccountId =
+        payload.accountId ??
+        (activeAccountFilter !== 'all'
+          ? activeAccountFilter
+          : accounts[0]?.id) ??
+        '';
+
       if (!isLiveGoogle) {
         const startIso = new Date(
           `${payload.date}T${payload.startTime}:00`,
@@ -487,11 +689,17 @@ export function useHubData() {
           `${payload.date}T${payload.endTime}:00`,
         ).toISOString();
         const cal =
-          calendars.find(c => c.id === payload.calendarId) ?? calendars[0];
+          calendars.find(
+            c =>
+              c.accountId === targetAccountId && c.id === payload.calendarId,
+          ) ??
+          calendars.find(c => c.accountId === targetAccountId) ??
+          calendars[0];
         const newEvent: CalendarEvent = {
           id: `demo-ev-${Date.now()}`,
+          accountId: cal?.accountId || targetAccountId,
           calendarId: cal?.id || 'primary',
-          calendarName: cal?.summary || 'Work (Primary)',
+          calendarName: cal?.summary || 'Primary',
           color: cal?.backgroundColor || '#3b82f6',
           title: payload.title,
           start: startIso,
@@ -509,14 +717,24 @@ export function useHubData() {
         return;
       }
 
-      const created = await window.centralHub?.createCalendarEvent(payload);
+      const created = await window.centralHub?.createCalendarEvent({
+        ...payload,
+        accountId: targetAccountId,
+      });
       if (created) {
         setLiveEvents(prev => [...prev, created]);
       }
       showToast('Calendar event created');
       void refreshCalendar();
     },
-    [isLiveGoogle, calendars, showToast, refreshCalendar],
+    [
+      isLiveGoogle,
+      activeAccountFilter,
+      accounts,
+      calendars,
+      showToast,
+      refreshCalendar,
+    ],
   );
 
   // RSVP to event
@@ -527,7 +745,9 @@ export function useHubData() {
     ) => {
       const updateList = (list: CalendarEvent[]) =>
         list.map(item =>
-          item.id === ev.id ? { ...item, selfResponseStatus: status } : item,
+          item.id === ev.id && item.accountId === ev.accountId
+            ? { ...item, selfResponseStatus: status }
+            : item,
         );
 
       if (!isLiveGoogle) {
@@ -539,6 +759,7 @@ export function useHubData() {
       setLiveEvents(updateList);
       try {
         await window.centralHub?.rsvpCalendarEvent({
+          accountId: ev.accountId,
           calendarId: ev.calendarId,
           eventId: ev.id,
           status,
@@ -552,18 +773,25 @@ export function useHubData() {
     [isLiveGoogle, showToast, refreshCalendar],
   );
 
-  const toggleCalendarSelection = useCallback((calendarId: string) => {
-    setCalendars(prev =>
-      prev.map(c => (c.id === calendarId ? { ...c, selected: !c.selected } : c)),
-    );
-  }, []);
+  const toggleCalendarSelection = useCallback(
+    (accountId: string, calendarId: string) => {
+      setCalendars(prev =>
+        prev.map(c =>
+          c.accountId === accountId && c.id === calendarId
+            ? { ...c, selected: !c.selected }
+            : c,
+        ),
+      );
+    },
+    [],
+  );
 
   // Google Auth handlers
   const saveCredentials = useCallback(
     async (creds: { clientId: string; clientSecret?: string }) => {
       if (!window.centralHub) return;
       const status = await window.centralHub.saveGoogleCredentials(creds);
-      setAuthStatus(status);
+      setAuthStatus({ ...status, accounts: status.accounts ?? [] });
       showToast('Google OAuth credentials saved');
     },
     [showToast],
@@ -573,7 +801,7 @@ export function useHubData() {
     if (!window.centralHub) return { error: 'Available in desktop app only' };
     const res = await window.centralHub.importGoogleCredentialsFile();
     if (res.status) {
-      setAuthStatus(res.status);
+      setAuthStatus({ ...res.status, accounts: res.status.accounts ?? [] });
       showToast('Imported Google OAuth JSON');
     }
     return res;
@@ -585,28 +813,80 @@ export function useHubData() {
     }
     const res = await window.centralHub.signInGoogle();
     if (res.ok && res.status) {
-      setAuthStatus(res.status);
-      updatePrefs({ dataSource: 'google' });
-      showToast(`Connected as ${res.status.profile?.email ?? 'Google'}`);
+      setAuthStatus({ ...res.status, accounts: res.status.accounts ?? [] });
+      updatePrefs(prev => ({
+        ...prev,
+        dataSource: 'google',
+        activeChatAccountId:
+          prev.activeChatAccountId ?? res.addedAccount?.id ?? null,
+      }));
+      showToast(
+        `Connected ${res.addedAccount?.email ?? res.status.profile?.email ?? 'Google'}`,
+      );
     }
     return res;
   }, [updatePrefs, showToast]);
 
-  const signOutGoogle = useCallback(async () => {
-    if (!window.centralHub) return;
-    const status = await window.centralHub.signOutGoogle();
-    setAuthStatus(status);
-    updatePrefs({ dataSource: 'demo' });
-    setSelectedThreadId(null);
-    setSelectedThread(null);
-    showToast('Disconnected Google Workspace');
-  }, [updatePrefs, showToast]);
+  const signOutGoogle = useCallback(
+    async (accountId?: string) => {
+      if (!window.centralHub) return;
+      const status = await window.centralHub.signOutGoogle(accountId);
+      setAuthStatus({ ...status, accounts: status.accounts ?? [] });
+      if (!status.connected) {
+        updatePrefs({
+          dataSource: 'demo',
+          activeAccountFilter: 'all',
+          activeChatAccountId: null,
+        });
+        setLiveEmails([]);
+        setLiveEvents([]);
+        setSelectedThreadKey(null);
+        setSelectedThread(null);
+        showToast('Disconnected Google Workspace');
+      } else {
+        if (accountId && selectedThreadKey?.accountId === accountId) {
+          setSelectedThreadKey(null);
+          setSelectedThread(null);
+        }
+        updatePrefs(prev => ({
+          ...prev,
+          activeAccountFilter:
+            prev.activeAccountFilter === accountId
+              ? 'all'
+              : prev.activeAccountFilter,
+          activeChatAccountId:
+            prev.activeChatAccountId === accountId
+              ? (status.accounts[0]?.id ?? null)
+              : prev.activeChatAccountId,
+        }));
+        showToast(`Disconnected ${accountId}`);
+      }
+    },
+    [updatePrefs, selectedThreadKey, showToast],
+  );
+
+  const updateAccountMeta = useCallback(
+    async (params: { accountId: string; label?: string; color?: string }) => {
+      if (!window.centralHub) return;
+      const status = await window.centralHub.updateAccountMeta(params);
+      setAuthStatus({ ...status, accounts: status.accounts ?? [] });
+    },
+    [],
+  );
 
   return {
     prefs,
     updatePrefs,
     authStatus,
     isLiveGoogle,
+    accounts,
+    accountMap,
+    activeAccountFilter,
+    setActiveAccountFilter,
+    activeChatAccountId,
+    setActiveChatAccountId,
+    cycleAccountFilter,
+    unreadByAccount,
     mailFilter,
     setMailFilter,
     mailQuery,
@@ -614,6 +894,7 @@ export function useHubData() {
     emails,
     unreadCount,
     selectedThreadId,
+    selectedThreadKey,
     selectedThread,
     selectThread,
     loadingMail,
@@ -622,7 +903,8 @@ export function useHubData() {
     sendEmailAction,
     selectedDate,
     setSelectedDate,
-    calendars,
+    calendars: visibleCalendars,
+    allCalendars: calendars,
     toggleCalendarSelection,
     events,
     loadingCalendar,
@@ -639,5 +921,6 @@ export function useHubData() {
     importCredentialsFile,
     signInGoogle,
     signOutGoogle,
+    updateAccountMeta,
   };
 }

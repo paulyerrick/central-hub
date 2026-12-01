@@ -7,12 +7,19 @@ import {
   RefreshCw,
   Send,
 } from 'lucide-react';
-import { type RefObject, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEMO_CHATS, type DemoChatMessage } from '../data/demoData';
+import {
+  getChatPartitionForAccount,
+  type GoogleAccount,
+} from '../types/hub';
 
 interface ChatPaneProps {
   mode: 'live' | 'demo';
   chatUrl: string;
+  accounts: GoogleAccount[];
+  activeChatAccountId: string | null;
+  onSelectChatAccount: (accountId: string) => void;
   onModeChange: (mode: 'live' | 'demo') => void;
   isFocused: boolean;
   onToggleFocus: () => void;
@@ -28,19 +35,54 @@ interface ElectronWebviewElement extends HTMLElement {
 export function ChatPane({
   mode,
   chatUrl,
+  accounts,
+  activeChatAccountId,
+  onSelectChatAccount,
   onModeChange,
   isFocused,
   onToggleFocus,
   onOpenExternal,
 }: ChatPaneProps) {
-  const webviewRef = useRef<ElectronWebviewElement | null>(null);
+  const webviewRefs = useRef<Record<string, ElectronWebviewElement | null>>({});
   const [chats, setChats] = useState<DemoChatMessage[]>(DEMO_CHATS);
   const [activeChatId, setActiveChatId] = useState<string>(DEMO_CHATS[0].id);
   const [draft, setDraft] = useState('');
 
+  // Keep visited live chat account webviews mounted so switching accounts is instant
+  const resolvedAccountId = activeChatAccountId ?? accounts[0]?.id ?? 'default';
+  const [mountedAccountIds, setMountedAccountIds] = useState<string[]>([
+    resolvedAccountId,
+  ]);
+
+  useEffect(() => {
+    setMountedAccountIds(prev => {
+      const validIds = new Set(accounts.map(a => a.id));
+      const filtered = prev.filter(
+        id => id === 'default' || validIds.size === 0 || validIds.has(id),
+      );
+      if (!filtered.includes(resolvedAccountId)) {
+        return [...filtered, resolvedAccountId];
+      }
+      return filtered.length > 0 ? filtered : [resolvedAccountId];
+    });
+  }, [resolvedAccountId, accounts]);
+
   const isElectron = Boolean(window.centralHub);
   const effectiveMode = isElectron ? mode : 'demo';
-  const activeChat = chats.find(c => c.id === activeChatId) ?? chats[0];
+
+  const visibleDemoChats = useMemo(() => {
+    if (!activeChatAccountId) return chats;
+    const filtered = chats.filter(c => c.accountId === activeChatAccountId);
+    return filtered.length > 0 ? filtered : chats;
+  }, [chats, activeChatAccountId]);
+
+  const activeChat =
+    visibleDemoChats.find(c => c.id === activeChatId) ?? visibleDemoChats[0];
+
+  const activeAccount = accounts.find(a => a.id === resolvedAccountId) ?? null;
+
+  const getActiveWebview = (): ElectronWebviewElement | null =>
+    webviewRefs.current[resolvedAccountId] ?? null;
 
   const handleSendDemo = () => {
     if (!draft.trim() || !activeChat) return;
@@ -62,6 +104,16 @@ export function ChatPane({
       ),
     );
     setDraft('');
+  };
+
+  const openChatExternal = () => {
+    if (activeAccount?.email) {
+      const url = new URL(chatUrl);
+      url.searchParams.set('authuser', activeAccount.email);
+      onOpenExternal(url.toString());
+    } else {
+      onOpenExternal(chatUrl);
+    }
   };
 
   return (
@@ -108,9 +160,8 @@ export function ChatPane({
               <button
                 type="button"
                 onClick={() => {
-                  if (webviewRef.current?.canGoBack?.()) {
-                    webviewRef.current.goBack();
-                  }
+                  const wv = getActiveWebview();
+                  if (wv?.canGoBack?.()) wv.goBack();
                 }}
                 className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 title="Back"
@@ -119,7 +170,7 @@ export function ChatPane({
               </button>
               <button
                 type="button"
-                onClick={() => webviewRef.current?.reload?.()}
+                onClick={() => getActiveWebview()?.reload?.()}
                 className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 title="Reload Google Chat"
               >
@@ -127,7 +178,7 @@ export function ChatPane({
               </button>
               <button
                 type="button"
-                onClick={() => onOpenExternal(chatUrl)}
+                onClick={openChatExternal}
                 className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 title="Open Google Chat in Browser"
               >
@@ -151,23 +202,65 @@ export function ChatPane({
         </div>
       </div>
 
-      {/* Live Embedded Google Chat Webview */}
+      {/* Per-Account Chat Switcher Strip (isolated session per account) */}
+      {accounts.length > 1 && (
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1.5 dark:border-zinc-800/80 dark:bg-zinc-900/50">
+          {accounts.map(acc => {
+            const active = acc.id === resolvedAccountId;
+            return (
+              <button
+                key={acc.id}
+                type="button"
+                onClick={() => onSelectChatAccount(acc.id)}
+                title={`Switch Chat to ${acc.email}`}
+                className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-zinc-700'
+                    : 'text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200'
+                }`}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: acc.color }}
+                />
+                <span>{acc.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Live Embedded Google Chat Webviews (isolated persistent partition per account) */}
       {effectiveMode === 'live' ? (
         <div className="relative flex min-h-0 flex-1 flex-col bg-white dark:bg-zinc-950">
-          <webview
-            ref={webviewRef as unknown as RefObject<HTMLWebViewElement>}
-            src={chatUrl}
-            partition="persist:google-chat"
-            allowpopups={'true' as unknown as boolean}
-            className="h-full w-full flex-1"
-          />
+          {mountedAccountIds.map(accId => {
+            const isCurrent = accId === resolvedAccountId;
+            const partition = getChatPartitionForAccount(
+              accId === 'default' ? null : accId,
+            );
+            return (
+              <webview
+                key={accId}
+                ref={(el: HTMLElement | null) => {
+                  webviewRefs.current[accId] =
+                    el as ElectronWebviewElement | null;
+                }}
+                src={chatUrl}
+                partition={partition}
+                allowpopups={'true' as unknown as boolean}
+                className={
+                  isCurrent ? 'h-full w-full flex-1' : 'hidden h-full w-full'
+                }
+              />
+            );
+          })}
         </div>
       ) : (
         /* Interactive Demo Chat Preview */
         <div className="flex min-h-0 flex-1 flex-col">
           {/* Conversation Strip */}
           <div className="shrink-0 divide-y divide-zinc-100 border-b border-zinc-200/80 dark:divide-zinc-900 dark:border-zinc-800/80">
-            {chats.map(chat => (
+            {visibleDemoChats.map(chat => (
               <button
                 key={chat.id}
                 type="button"
@@ -261,7 +354,7 @@ export function ChatPane({
                         handleSendDemo();
                       }
                     }}
-                    placeholder={`Message ${activeChat.sender} (Demo)...`}
+                    placeholder={`Message ${activeChat.sender} (${activeAccount?.label ?? 'Demo'})...`}
                     className="flex-1 bg-transparent text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100"
                   />
                   <button

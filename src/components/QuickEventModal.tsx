@@ -1,11 +1,17 @@
 import { CalendarPlus, Video, X } from 'lucide-react';
-import { useState } from 'react';
-import type { CalendarInfo, CreateEventPayload } from '../types/hub';
+import { useEffect, useState } from 'react';
+import {
+  type CalendarInfo,
+  calendarKey,
+  type CreateEventPayload,
+  type GoogleAccount,
+} from '../types/hub';
 
 interface QuickEventModalProps {
   open: boolean;
   defaultDate: Date;
   calendars: CalendarInfo[];
+  accountMap: Map<string, GoogleAccount>;
   onClose: () => void;
   onCreate: (payload: CreateEventPayload) => Promise<void>;
 }
@@ -14,28 +20,49 @@ export function QuickEventModal({
   open,
   defaultDate,
   calendars,
+  accountMap,
   onClose,
   onCreate,
 }: QuickEventModalProps) {
+  const defaultCal = calendars.find(c => c.primary) ?? calendars[0];
   const [title, setTitle] = useState('');
-  const [date, setDate] = useState(() => defaultDate.toISOString().slice(0, 10));
+  const [date, setDate] = useState(() =>
+    defaultDate.toISOString().slice(0, 10),
+  );
   const [startTime, setStartTime] = useState('10:00');
   const [endTime, setEndTime] = useState('10:30');
   const [location, setLocation] = useState('');
-  const [calendarId, setCalendarId] = useState(
-    calendars.find(c => c.primary)?.id || calendars[0]?.id || 'primary',
+  const [selectedCalKey, setSelectedCalKey] = useState(
+    defaultCal ? calendarKey(defaultCal.accountId, defaultCal.id) : '',
   );
   const [addMeetLink, setAddMeetLink] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (open) {
+      setDate(defaultDate.toISOString().slice(0, 10));
+      const cal = calendars.find(c => c.primary) ?? calendars[0];
+      if (cal) {
+        setSelectedCalKey(calendarKey(cal.accountId, cal.id));
+      }
+    }
+  }, [open, defaultDate, calendars]);
+
   if (!open) return null;
+
+  const showAccountPrefix = accountMap.size > 1;
 
   const submit = async () => {
     if (!title.trim()) return;
     setSaving(true);
     try {
+      const chosen =
+        calendars.find(
+          c => calendarKey(c.accountId, c.id) === selectedCalKey,
+        ) ?? calendars[0];
       await onCreate({
-        calendarId,
+        accountId: chosen?.accountId,
+        calendarId: chosen?.id || 'primary',
         title: title.trim(),
         date,
         startTime,
@@ -130,15 +157,21 @@ export function QuickEventModal({
 
           <div className="flex items-center justify-between gap-2">
             <select
-              value={calendarId}
-              onChange={e => setCalendarId(e.target.value)}
+              value={selectedCalKey}
+              onChange={e => setSelectedCalKey(e.target.value)}
               className="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             >
-              {calendars.map(c => (
-                <option key={c.id} value={c.id}>
-                  {c.summary}
-                </option>
-              ))}
+              {calendars.map(c => {
+                const key = calendarKey(c.accountId, c.id);
+                const acc = accountMap.get(c.accountId);
+                return (
+                  <option key={key} value={key}>
+                    {showAccountPrefix && acc
+                      ? `${acc.label} — ${c.summary}`
+                      : c.summary}
+                  </option>
+                );
+              })}
             </select>
 
             <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-zinc-700 dark:border-zinc-700 dark:text-zinc-300">

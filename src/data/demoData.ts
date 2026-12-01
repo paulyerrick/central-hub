@@ -3,6 +3,7 @@ import type {
   CalendarInfo,
   EmailMessage,
   EmailThread,
+  GoogleAccount,
 } from '../types/hub';
 
 function todayAt(hour: number, minute = 0, dayOffset = 0): string {
@@ -18,9 +19,30 @@ function dateOnly(dayOffset = 0): string {
   return d.toISOString().slice(0, 10);
 }
 
+export const DEMO_WORK_ACCOUNT_ID = 'paul@company.com';
+export const DEMO_PERSONAL_ACCOUNT_ID = 'paul.personal@gmail.com';
+
+export const DEMO_ACCOUNTS: GoogleAccount[] = [
+  {
+    id: DEMO_WORK_ACCOUNT_ID,
+    email: 'paul@company.com',
+    name: 'Paul Yerrick',
+    label: 'Work',
+    color: '#3b82f6',
+  },
+  {
+    id: DEMO_PERSONAL_ACCOUNT_ID,
+    email: 'paul.personal@gmail.com',
+    name: 'Paul Yerrick',
+    label: 'Personal',
+    color: '#10b981',
+  },
+];
+
 export const DEMO_CALENDARS: CalendarInfo[] = [
   {
     id: 'primary',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     summary: 'Work (Primary)',
     backgroundColor: '#3b82f6',
     primary: true,
@@ -28,14 +50,17 @@ export const DEMO_CALENDARS: CalendarInfo[] = [
   },
   {
     id: 'team-ops',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     summary: 'Leadership & Ops',
     backgroundColor: '#8b5cf6',
     selected: true,
   },
   {
-    id: 'focus-blocks',
-    summary: 'Personal & Focus',
+    id: 'primary',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    summary: 'Personal & Family',
     backgroundColor: '#10b981',
+    primary: true,
     selected: true,
   },
 ];
@@ -44,10 +69,11 @@ export const DEMO_EMAILS: EmailMessage[] = [
   {
     id: 'demo-m1',
     threadId: 'demo-t1',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     from: 'Tyler Kaneshiro <tyler@company.com>',
     fromName: 'Tyler Kaneshiro',
     fromEmail: 'tyler@company.com',
-    to: 'me@company.com',
+    to: 'paul@company.com',
     subject: 'Contractor Framework Proposal — Ready for Review',
     snippet:
       "Here's the contractor framework proposal. It's probably 75% accurate. Let me know what you think about the section leads before our sync...",
@@ -68,12 +94,32 @@ export const DEMO_EMAILS: EmailMessage[] = [
     messageCount: 3,
   },
   {
+    id: 'demo-p1',
+    threadId: 'demo-tp1',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    from: 'United Airlines <receipts@united.com>',
+    fromName: 'United Airlines',
+    fromEmail: 'receipts@united.com',
+    to: 'paul.personal@gmail.com',
+    subject: 'Check-in open: DEN → SFO Flight UA 1420',
+    snippet:
+      'Your flight tomorrow departs at 1:40 PM from Terminal B, Gate B32. Check in now to grab your mobile boarding pass...',
+    bodyText:
+      'Hi Paul,\n\nOnline check-in is now open for your upcoming trip.\n\nFlight: UA 1420 (DEN → SFO)\nDeparture: Tomorrow at 1:40 PM\nSeat: 8A (Economy Plus)\nConfirmation: K7M2PX\n\nHave a great flight!',
+    date: todayAt(9, 5),
+    unread: true,
+    starred: false,
+    labels: ['INBOX', 'UNREAD'],
+    messageCount: 1,
+  },
+  {
     id: 'demo-m2',
     threadId: 'demo-t2',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     from: 'Mark Miller <mark.miller@company.com>',
     fromName: 'Mark Miller',
     fromEmail: 'mark.miller@company.com',
-    to: 'me@company.com, darrin@company.com',
+    to: 'paul@company.com, darrin@company.com',
     subject: 'Google Cloud internal AI tool architecture',
     snippet:
       'Darrin and I sketched out the project scope for giving Jesse, Karl, Karen, and Michael an internal AI agent. Sharing the notes here...',
@@ -88,10 +134,11 @@ export const DEMO_EMAILS: EmailMessage[] = [
   {
     id: 'demo-m3',
     threadId: 'demo-t3',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     from: 'Keala Widdifield <keala@company.com>',
     fromName: 'Keala Widdifield',
     fromEmail: 'keala@company.com',
-    to: 'me@company.com',
+    to: 'paul@company.com',
     subject: 'Q1 Experience Team Offsite — Venue & Agenda',
     snippet:
       'Confirmed the catering and AV setup for Thursday. Sharing the draft run-of-show so we can finalize speaker slots by EOD...',
@@ -104,12 +151,32 @@ export const DEMO_EMAILS: EmailMessage[] = [
     messageCount: 1,
   },
   {
+    id: 'demo-p2',
+    threadId: 'demo-tp2',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    from: 'Apple Store <orders@apple.com>',
+    fromName: 'Apple Store',
+    fromEmail: 'orders@apple.com',
+    to: 'paul.personal@gmail.com',
+    subject: 'Your order is ready for pickup at FlatIron Crossing',
+    snippet:
+      'Good news — your Thunderbolt 5 Pro Cable is ready for pickup. Bring a valid photo ID and your order number...',
+    bodyText:
+      'Hello Paul,\n\nYour Apple Store pickup order is ready.\n\nItem: Thunderbolt 5 (USB-C) Pro Cable (1 m)\nLocation: Apple FlatIron Crossing\nPickup window: Today through Dec 8\n\nSee you soon!',
+    date: todayAt(7, 12),
+    unread: false,
+    starred: true,
+    labels: ['INBOX', 'STARRED'],
+    messageCount: 1,
+  },
+  {
     id: 'demo-m4',
     threadId: 'demo-t4',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     from: 'Amanda Brown <amanda@company.com>',
     fromName: 'Amanda Brown',
     fromEmail: 'amanda@company.com',
-    to: 'me@company.com',
+    to: 'paul@company.com',
     subject: 'Re: T2 Values Winners Lunch at Acreage',
     snippet:
       'Reservation is locked in for 12:00 PM under your name. Looking forward to celebrating the team!',
@@ -124,10 +191,11 @@ export const DEMO_EMAILS: EmailMessage[] = [
   {
     id: 'demo-m5',
     threadId: 'demo-t5',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     from: 'Google Workspace Support <workspace-noreply@google.com>',
     fromName: 'Google Workspace Support',
     fromEmail: 'workspace-noreply@google.com',
-    to: 'me@company.com',
+    to: 'paul@company.com',
     subject: 'Monthly Workspace Security & Access Digest',
     snippet:
       'Your organization passed 100% of 2-Step Verification checks this month. Review newly connected OAuth apps in the Admin Console...',
@@ -142,9 +210,10 @@ export const DEMO_EMAILS: EmailMessage[] = [
   {
     id: 'demo-m6',
     threadId: 'demo-t6',
-    from: 'Me <me@company.com>',
+    accountId: DEMO_WORK_ACCOUNT_ID,
+    from: 'Me <paul@company.com>',
     fromName: 'Me',
-    fromEmail: 'me@company.com',
+    fromEmail: 'paul@company.com',
     to: 'mark.miller@company.com',
     subject: 'Re: Central Hub Workspace Prototype',
     snippet:
@@ -162,13 +231,14 @@ export const DEMO_EMAILS: EmailMessage[] = [
 export const DEMO_THREADS: Record<string, EmailThread> = {
   'demo-t1': {
     id: 'demo-t1',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     subject: 'Contractor Framework Proposal — Ready for Review',
     messages: [
       {
         ...DEMO_EMAILS[0],
         id: 'demo-m1-prev',
         fromName: 'Me',
-        fromEmail: 'me@company.com',
+        fromEmail: 'paul@company.com',
         date: todayAt(15, 15, -1),
         unread: false,
         bodyText:
@@ -177,36 +247,54 @@ export const DEMO_THREADS: Record<string, EmailThread> = {
       DEMO_EMAILS[0],
     ],
   },
+  'demo-tp1': {
+    id: 'demo-tp1',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    subject: 'Check-in open: DEN → SFO Flight UA 1420',
+    messages: [DEMO_EMAILS[1]],
+  },
   'demo-t2': {
     id: 'demo-t2',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     subject: 'Google Cloud internal AI tool architecture',
-    messages: [DEMO_EMAILS[1]],
+    messages: [DEMO_EMAILS[2]],
   },
   'demo-t3': {
     id: 'demo-t3',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     subject: 'Q1 Experience Team Offsite — Venue & Agenda',
-    messages: [DEMO_EMAILS[2]],
+    messages: [DEMO_EMAILS[3]],
+  },
+  'demo-tp2': {
+    id: 'demo-tp2',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    subject: 'Your order is ready for pickup at FlatIron Crossing',
+    messages: [DEMO_EMAILS[4]],
   },
   'demo-t4': {
     id: 'demo-t4',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     subject: 'Re: T2 Values Winners Lunch at Acreage',
-    messages: [DEMO_EMAILS[3]],
+    messages: [DEMO_EMAILS[5]],
   },
   'demo-t5': {
     id: 'demo-t5',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     subject: 'Monthly Workspace Security & Access Digest',
-    messages: [DEMO_EMAILS[4]],
+    messages: [DEMO_EMAILS[6]],
   },
   'demo-t6': {
     id: 'demo-t6',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     subject: 'Re: Central Hub Workspace Prototype',
-    messages: [DEMO_EMAILS[5]],
+    messages: [DEMO_EMAILS[7]],
   },
 };
 
 export const DEMO_EVENTS: CalendarEvent[] = [
   {
     id: 'demo-e0',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'team-ops',
     calendarName: 'Leadership & Ops',
     color: '#8b5cf6',
@@ -218,10 +306,11 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e1',
-    calendarId: 'focus-blocks',
-    calendarName: 'Personal & Focus',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    calendarId: 'primary',
+    calendarName: 'Personal & Family',
     color: '#10b981',
-    title: 'Morning Routine & Inbox Triage',
+    title: 'Morning Workout',
     start: todayAt(7, 30),
     end: todayAt(8, 30),
     allDay: false,
@@ -229,6 +318,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e2',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'primary',
     calendarName: 'Work (Primary)',
     color: '#3b82f6',
@@ -252,7 +342,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
         responseStatus: 'accepted',
       },
       {
-        email: 'me@company.com',
+        email: 'paul@company.com',
         displayName: 'You',
         responseStatus: 'accepted',
         self: true,
@@ -262,6 +352,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e3',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'team-ops',
     calendarName: 'Leadership & Ops',
     color: '#8b5cf6',
@@ -283,7 +374,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
         responseStatus: 'tentative',
       },
       {
-        email: 'me@company.com',
+        email: 'paul@company.com',
         displayName: 'You',
         responseStatus: 'accepted',
         self: true,
@@ -293,6 +384,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e4',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'primary',
     calendarName: 'Work (Primary)',
     color: '#3b82f6',
@@ -306,6 +398,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e5',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'primary',
     calendarName: 'Work (Primary)',
     color: '#3b82f6',
@@ -328,7 +421,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
         responseStatus: 'accepted',
       },
       {
-        email: 'me@company.com',
+        email: 'paul@company.com',
         displayName: 'You',
         responseStatus: 'needsAction',
         self: true,
@@ -337,18 +430,21 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e6',
-    calendarId: 'focus-blocks',
-    calendarName: 'Personal & Focus',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    calendarId: 'primary',
+    calendarName: 'Personal & Family',
     color: '#10b981',
-    title: 'Deep Work Block — Product & Strategy',
-    start: todayAt(15, 30),
-    end: todayAt(17, 0),
+    title: 'Pick up Apple Store Order & Dinner Prep',
+    start: todayAt(17, 15),
+    end: todayAt(18, 15),
     allDay: false,
-    description: 'Heads-down block for Q1 planning doc.',
+    location: 'FlatIron Crossing',
+    description: 'Thunderbolt cable pickup before heading home.',
     selfResponseStatus: 'accepted',
   },
   {
     id: 'demo-e7',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'primary',
     calendarName: 'Work (Primary)',
     color: '#3b82f6',
@@ -361,18 +457,20 @@ export const DEMO_EVENTS: CalendarEvent[] = [
   },
   {
     id: 'demo-e8',
-    calendarId: 'team-ops',
-    calendarName: 'Leadership & Ops',
-    color: '#8b5cf6',
-    title: 'GCP AI Agent Architecture Kickoff',
-    start: todayAt(13, 30, 1),
-    end: todayAt(14, 30, 1),
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    calendarId: 'primary',
+    calendarName: 'Personal & Family',
+    color: '#10b981',
+    title: 'Flight UA 1420 — DEN → SFO',
+    start: todayAt(13, 40, 1),
+    end: todayAt(15, 30, 1),
     allDay: false,
-    meetLink: 'https://meet.google.com/opq-rstu-vwx',
+    location: 'Denver International Airport, Gate B32',
     selfResponseStatus: 'accepted',
   },
   {
     id: 'demo-e9',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     calendarId: 'primary',
     calendarName: 'Work (Primary)',
     color: '#3b82f6',
@@ -387,6 +485,7 @@ export const DEMO_EVENTS: CalendarEvent[] = [
 
 export interface DemoChatMessage {
   id: string;
+  accountId: string;
   sender: string;
   initials: string;
   color: string;
@@ -400,6 +499,7 @@ export interface DemoChatMessage {
 export const DEMO_CHATS: DemoChatMessage[] = [
   {
     id: 'chat-1',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     sender: 'Mark Miller',
     initials: 'MM',
     color: '#3b82f6',
@@ -418,6 +518,7 @@ export const DEMO_CHATS: DemoChatMessage[] = [
   },
   {
     id: 'chat-2',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     sender: 'Tyler Kaneshiro',
     initials: 'TK',
     color: '#8b5cf6',
@@ -434,6 +535,7 @@ export const DEMO_CHATS: DemoChatMessage[] = [
   },
   {
     id: 'chat-3',
+    accountId: DEMO_WORK_ACCOUNT_ID,
     sender: 'Experience Team',
     initials: 'ET',
     color: '#10b981',
@@ -450,18 +552,37 @@ export const DEMO_CHATS: DemoChatMessage[] = [
     ],
   },
   {
-    id: 'chat-4',
-    sender: 'Mark, Darrin',
-    initials: 'MD',
+    id: 'chat-p1',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    sender: 'Family Group',
+    initials: 'FG',
+    color: '#10b981',
+    preview: 'What time do you land in SFO tomorrow?',
+    time: '9:10 AM',
+    unread: true,
+    isSpace: true,
+    messages: [
+      {
+        sender: 'Sarah',
+        text: 'What time do you land in SFO tomorrow?',
+        time: '9:10 AM',
+      },
+    ],
+  },
+  {
+    id: 'chat-p2',
+    accountId: DEMO_PERSONAL_ACCOUNT_ID,
+    sender: 'Alex Chen',
+    initials: 'AC',
     color: '#f59e0b',
-    preview: 'A Google Cloud project for an internal tool...',
-    time: 'Nov 20',
+    preview: 'Still on for coffee Friday morning?',
+    time: 'Yesterday',
     unread: false,
     messages: [
       {
-        sender: 'Mark Miller',
-        text: 'A Google Cloud project for an internal tool to give Jesse, Karl, Karen, Michael an AI agent.',
-        time: 'Nov 20',
+        sender: 'Alex Chen',
+        text: 'Still on for coffee Friday morning?',
+        time: 'Yesterday',
       },
     ],
   },

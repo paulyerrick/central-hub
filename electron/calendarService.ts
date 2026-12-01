@@ -5,7 +5,7 @@ import type {
   CalendarInfo,
   CreateEventPayload,
 } from '../src/types/hub';
-import { getValidAccessToken } from './googleAuth';
+import { getTargetAccounts, getValidAccessToken } from './googleAuth';
 
 const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
 
@@ -32,9 +32,13 @@ interface RawCalendarEvent {
   attendees?: CalendarAttendee[];
 }
 
-async function calendarFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = await getValidAccessToken();
-  const res = await fetch(`${CALENDAR_API}${path}`, {
+async function calendarFetch<T>(
+  accountId: string | undefined,
+  apiPath: string,
+  init?: RequestInit,
+): Promise<T> {
+  const token = await getValidAccessToken(accountId);
+  const res = await fetch(`${CALENDAR_API}${apiPath}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -63,25 +67,66 @@ function extractMeetLink(ev: RawCalendarEvent): string | undefined {
   return urlMatch?.[0];
 }
 
-export async function listCalendars(): Promise<CalendarInfo[]> {
+async function listCalendarsForAccount(
+  accountId: string,
+  fallbackColor: string,
+): Promise<CalendarInfo[]> {
   const data = await calendarFetch<{ items?: RawCalendarListEntry[] }>(
+    accountId,
     '/users/me/calendarList',
   );
   return (data.items ?? []).map(c => ({
     id: c.id,
+    accountId,
     summary: c.summary || c.id,
-    backgroundColor: c.backgroundColor || '#3b82f6',
+    backgroundColor: c.backgroundColor || fallbackColor || '#3b82f6',
     primary: Boolean(c.primary),
     selected: c.selected !== false,
   }));
 }
 
-export async function listCalendarEvents(params: {
-  timeMin: string;
-  timeMax: string;
-  calendarIds?: string[];
-}): Promise<CalendarEvent[]> {
-  const calendars = await listCalendars();
+export async function listCalendars(
+  accountIds?: string[],
+): Promise<CalendarInfo[]> {
+  const accounts = getTargetAccounts(accountIds);
+  if (accounts.length === 0) return [];
+
+  const settled = await Promise.allSettled(
+    accounts.map(acc => listCalendarsForAccount(acc.id, acc.color)),
+  );
+
+  const calendars: CalendarInfo[] = [];
+  let firstError: unknown = null;
+  let succeeded = 0;
+
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      succeeded++;
+      calendars.push(...result.value);
+    } else if (!firstError) {
+      firstError = result.reason;
+    }
+  }
+
+  if (succeeded === 0 && firstError) {
+    throw firstError instanceof Error
+      ? firstError
+      : new Error(String(firstError));
+  }
+
+  return calendars;
+}
+
+async function listEventsForAccount(
+  accountId: string,
+  fallbackColor: string,
+  params: {
+    timeMin: string;
+    timeMax: string;
+    calendarIds?: string[];
+  },
+): Promise<CalendarEvent[]> {
+  const calendars = await listCalendarsForAccount(accountId, fallbackColor);
   const targetCalendars = params.calendarIds?.length
     ? calendars.filter(c => params.calendarIds?.includes(c.id))
     : calendars.filter(c => c.selected);
@@ -100,6 +145,7 @@ export async function listCalendarEvents(params: {
       });
       try {
         const res = await calendarFetch<{ items?: RawCalendarEvent[] }>(
+          accountId,
           `/calendars/${encodeURIComponent(cal.id)}/events?${qs.toString()}`,
         );
         return (res.items ?? []).map((ev): CalendarEvent => {
@@ -107,6 +153,7 @@ export async function listCalendarEvents(params: {
           const selfAttendee = ev.attendees?.find(a => a.self);
           return {
             id: ev.id,
+            accountId,
             calendarId: cal.id,
             calendarName: cal.summary,
             color: cal.backgroundColor,
@@ -128,14 +175,54 @@ export async function listCalendarEvents(params: {
     }),
   );
 
-  return results
-    .flat()
-    .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+  return results.flat();
+}
+
+export async function listCalendarEvents(params: {
+  timeMin: string;
+  timeMax: string;
+  accountIds?: string[];
+  calendarIds?: string[];
+}): Promise<CalendarEvent[]> {
+  const accounts = getTargetAccounts(params.accountIds);
+  if (accounts.length === 0) return [];
+
+  const settled = await Promise.allSettled(
+    accounts.map(acc => listEventsForAccount(acc.id, acc.color, params)),
+  );
+
+  const allEvents: CalendarEvent[] = [];
+  let firstError: unknown = null;
+  let succeeded = 0;
+
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      succeeded++;
+      allEvents.push(...result.value);
+    } else if (!firstError) {
+      firstError = result.reason;
+    }
+  }
+
+  if (succeeded === 0 && firstError) {
+    throw firstError instanceof Error
+      ? firstError
+      : new Error(String(firstError));
+  }
+
+  return allEvents.sort(
+    (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime(),
+  );
 }
 
 export async function createCalendarEvent(
   payload: CreateEventPayload,
 ): Promise<CalendarEvent> {
+  const accounts = getTargetAccounts(
+    payload.accountId ? [payload.accountId] : undefined,
+  );
+  const account = accounts[0];
+  const accountId = payload.accountId || account?.id || 'primary';
   const calendarId = payload.calendarId || 'primary';
   const startDate = new Date(`${payload.date}T${payload.startTime}:00`);
   const endDate = new Date(`${payload.date}T${payload.endTime}:00`);
@@ -159,6 +246,7 @@ export async function createCalendarEvent(
 
   const query = payload.addMeetLink ? '?conferenceDataVersion=1' : '';
   const created = await calendarFetch<RawCalendarEvent>(
+    accountId,
     `/calendars/${encodeURIComponent(calendarId)}/events${query}`,
     {
       method: 'POST',
@@ -168,9 +256,10 @@ export async function createCalendarEvent(
 
   return {
     id: created.id,
+    accountId,
     calendarId,
     calendarName: 'Primary',
-    color: '#3b82f6',
+    color: account?.color || '#3b82f6',
     title: created.summary || payload.title,
     start: created.start?.dateTime || startDate.toISOString(),
     end: created.end?.dateTime || endDate.toISOString(),
@@ -183,17 +272,20 @@ export async function createCalendarEvent(
 }
 
 export async function rsvpCalendarEvent(params: {
+  accountId: string;
   calendarId: string;
   eventId: string;
   status: 'accepted' | 'declined' | 'tentative';
 }): Promise<void> {
   const existing = await calendarFetch<RawCalendarEvent>(
+    params.accountId,
     `/calendars/${encodeURIComponent(params.calendarId)}/events/${encodeURIComponent(params.eventId)}`,
   );
   const attendees = (existing.attendees ?? []).map(a =>
     a.self ? { ...a, responseStatus: params.status } : a,
   );
   await calendarFetch(
+    params.accountId,
     `/calendars/${encodeURIComponent(params.calendarId)}/events/${encodeURIComponent(params.eventId)}`,
     {
       method: 'PATCH',
